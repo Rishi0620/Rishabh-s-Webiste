@@ -277,7 +277,8 @@ export function buildSurface({ renderer, body, stations, accent, nebula, starGeo
     new THREE.SphereGeometry(2400, 64, 32),
     new THREE.ShaderMaterial({ uniforms: skyUniforms, vertexShader: skyVertex, fragmentShader: skyFragment, side: THREE.BackSide, depthWrite: false })
   )
-  skyDome.renderOrder = -2
+  // drawn after the ground (it is further than anything on it), so its shader only runs where sky shows
+  skyDome.renderOrder = 1
   skyDome.frustumCulled = false
   scene.add(skyDome)
 

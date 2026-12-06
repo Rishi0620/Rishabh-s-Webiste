@@ -22,6 +22,34 @@ void main() {
 }
 `
 
+// Under MSAA a shader also runs a little outside the edge of a tiny triangle (a far planet a few
+// pixels wide), where its maths can give NaN; bloom would smear one such pixel into black squares.
+// So a NaN or infinite pixel takes the average of its good neighbours instead. (Checked by bits:
+// isnan() can be optimised away.)
+const sanitizeFragment = /* glsl */ `
+uniform sampler2D tDiffuse;
+varying vec2 vUv;
+bool bad(vec4 c) {
+  return any(equal(floatBitsToUint(c) & 0x7f800000u, uvec4(0x7f800000u)));
+}
+void main() {
+  vec4 c = texture2D(tDiffuse, vUv);
+  if (bad(c)) {
+    vec2 px = 1.0 / vec2(textureSize(tDiffuse, 0));
+    vec4 sum = vec4(0.0);
+    float n = 0.0;
+    for (int y = -2; y <= 2; y++) {
+      for (int x = -2; x <= 2; x++) {
+        vec4 s = texture2D(tDiffuse, vUv + vec2(x, y) * px);
+        if (!bad(s)) { sum += s; n += 1.0; }
+      }
+    }
+    c = n > 0.0 ? sum / n : vec4(0.0, 0.0, 0.0, 1.0);
+  }
+  gl_FragColor = c;
+}
+`
+
 class ScenePass extends Pass {
   constructor(scene, camera, samples) {
     super()
@@ -32,7 +60,7 @@ class ScenePass extends Pass {
     this.copy = new FullScreenQuad(new THREE.ShaderMaterial({
       uniforms: { tDiffuse: { value: null } },
       vertexShader: quadVertex,
-      fragmentShader: 'uniform sampler2D tDiffuse; varying vec2 vUv; void main() { gl_FragColor = texture2D(tDiffuse, vUv); }',
+      fragmentShader: sanitizeFragment,
       depthTest: false,
       depthWrite: false,
     }))
@@ -68,7 +96,7 @@ class DepthAOPass extends GTAOPass {
 }
 
 const airFragment = /* glsl */ `
-#define SHAFT_STEPS 28
+#define SHAFT_STEPS 18
 uniform sampler2D tDiffuse;
 uniform sampler2D tDepth;
 uniform sampler2D tAO;
@@ -117,7 +145,8 @@ void main() {
   // sunbeams: light from the open sky near the sun, smeared towards it and blocked by whatever is in the way
   if (uShafts > 0.0) {
     vec2 delta = (uSunUv - vUv) / float(SHAFT_STEPS);
-    vec2 p = vUv;
+    // a random start along the first step trades banding for grain, which the lens adds anyway
+    vec2 p = vUv + delta * (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 1.0);
     float light = 0.0;
     float w = 1.0;
     for (int i = 0; i < SHAFT_STEPS; i++) {
@@ -303,8 +332,15 @@ export function createPost(renderer, scene, camera, quality) {
       if (air) air.enabled = ground
       lens.uniforms.uVignette.value = ground ? 0.5 : 0.62
     },
+    // w, h in CSS pixels, drawn at the renderer's pixel ratio; occlusion and bloom are soft
+    // anyway, so they work at half that
     setSize(w, h) {
+      const ratio = renderer.getPixelRatio()
+      composer.setPixelRatio(ratio)
       composer.setSize(w, h)
+      const hw = Math.max(1, Math.round(w * ratio / 2)), hh = Math.max(1, Math.round(h * ratio / 2))
+      gtao?.setSize(hw, hh)
+      bloom.setSize(hw, hh)
     },
     render(t) {
       lens.uniforms.uTime.value = t
