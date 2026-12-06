@@ -1,22 +1,59 @@
 import styles from './LockOverlay.module.css'
 import { PROFILE } from '../data/content'
 
-export function LockOverlay({ onEnter }) {
+const CHIP_COLORS = { sig: 'var(--sig)', vio: 'var(--vio)', amb: 'var(--amb)' }
+
+export function LockOverlay({ onEnter, onBrowse }) {
+  const act = (fn) => (e) => {
+    e.stopPropagation()
+    fn()
+  }
   return (
     <div className={styles.overlay} onClick={onEnter}>
-      <div className={styles.title}>UserOS 1.0</div>
-      <div className={styles.sub}>{PROFILE.name} · Software Engineer</div>
-      <button className={styles.btn} autoFocus>ENTER SYSTEM</button>
-      <div className={`${styles.keys} ${styles.mouseOnly}`}>
-        <span><kbd>W A S D</kbd> move</span>
-        <span><kbd>Mouse</kbd> look</span>
-        <span><kbd>Click</kbd> node to open</span>
-        <span><kbd>ESC</kbd> release cursor</span>
-      </div>
-      <div className={`${styles.keys} ${styles.touchOnly}`}>
-        <span><kbd>Drag</kbd> look</span>
-        <span><kbd>Tap</kbd> node to open</span>
-        <span>or use the menu above</span>
+      <div className={styles.card}>
+        <span className={`${styles.corner} ${styles.tl}`} />
+        <span className={`${styles.corner} ${styles.tr}`} />
+        <span className={`${styles.corner} ${styles.bl}`} />
+        <span className={`${styles.corner} ${styles.br}`} />
+
+        <div className={styles.kicker}>
+          <span className={styles.kickerDot} />
+          UserOS 2.0 · star system online
+        </div>
+        <h1 className={styles.title}>{PROFILE.name}</h1>
+        <div className={styles.sub}>Software Engineer · Backend, Infra &amp; Applied AI</div>
+        <p className={styles.tagline}>{PROFILE.tagline}</p>
+
+        <ul className={styles.chips}>
+          {PROFILE.highlights.map(({ text, color }) => (
+            <li key={text} className={styles.chip} style={{ '--chip': CHIP_COLORS[color] }}>{text}</li>
+          ))}
+        </ul>
+
+        <div className={styles.actions}>
+          <button className={styles.btn} onClick={act(onEnter)} autoFocus>
+            Enter system <span aria-hidden="true">→</span>
+          </button>
+          <button className={styles.btnGhost} onClick={act(onBrowse)}>
+            Skip to portfolio
+          </button>
+        </div>
+
+        <p className={styles.explain}>
+          Every section of this portfolio is a world in one star system. Fly to a world to read it,
+          or land and walk among its beacons.
+        </p>
+        <div className={`${styles.keys} ${styles.mouseOnly}`}>
+          <span><kbd>W A S D</kbd> fly</span>
+          <span><kbd>Mouse</kbd> look</span>
+          <span><kbd>Click</kbd> a world</span>
+          <span><kbd>ESC</kbd> release cursor</span>
+        </div>
+        <div className={`${styles.keys} ${styles.touchOnly}`}>
+          <span><kbd>Drag</kbd> look</span>
+          <span><kbd>Tap</kbd> a world</span>
+          <span>or use the menu above</span>
+        </div>
       </div>
     </div>
   )
@@ -31,16 +68,27 @@ export function Crosshair({ label }) {
   )
 }
 
-export function ControlsHint() {
+const HINTS = {
+  space: {
+    mouse: [['W A S D', 'fly'], ['Shift', 'boost'], ['Mouse', 'look'], ['Click', 'fly to a world'], ['ESC', 'release cursor'], ['/', 'console']],
+    touch: [['Drag', 'look'], ['Tap', 'fly to a world']],
+  },
+  surface: {
+    mouse: [['W A S D', 'walk'], ['Shift', 'run'], ['Space', 'jump'], ['Click', 'walk to a beacon'], ['E', 'open link'], ['Pad console', 'click to return to orbit']],
+    touch: [['Stick', 'walk'], ['Drag', 'look'], ['Tap', 'a beacon or the pad console']],
+  },
+}
+
+export function ControlsHint({ mode = 'space' }) {
+  const set = HINTS[mode]
   return (
     <div className={styles.hint}>
-      <span className={styles.mouseOnly}><kbd className={styles.kbd}>W A S D</kbd> move</span>
-      <span className={styles.mouseOnly}><kbd className={styles.kbd}>Mouse</kbd> look</span>
-      <span className={styles.mouseOnly}><kbd className={styles.kbd}>Click</kbd> fly / open node</span>
-      <span className={styles.mouseOnly}><kbd className={styles.kbd}>ESC</kbd> release cursor</span>
-      <span className={styles.mouseOnly}><kbd className={styles.kbd}>/</kbd> console</span>
-      <span className={styles.touchOnly}><kbd className={styles.kbd}>Drag</kbd> look</span>
-      <span className={styles.touchOnly}><kbd className={styles.kbd}>Tap</kbd> fly / open node</span>
+      {set.mouse.map(([k, v]) => (
+        <span key={k} className={styles.mouseOnly}><kbd className={styles.kbd}>{k}</kbd> {v}</span>
+      ))}
+      {set.touch.map(([k, v]) => (
+        <span key={k} className={styles.touchOnly}><kbd className={styles.kbd}>{k}</kbd> {v}</span>
+      ))}
     </div>
   )
 }

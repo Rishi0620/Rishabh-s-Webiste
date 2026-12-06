@@ -1,0 +1,135 @@
+.card {
+  --nc: var(--sig);
+  position: fixed;
+  z-index: 40;
+  top: calc(var(--hud-h, 58px) + 64px);
+  right: 18px;
+  width: min(440px, calc(100vw - 36px));
+  max-height: calc(100dvh - var(--hud-h, 58px) - var(--con-h, 36px) - 90px);
+  display: flex;
+  flex-direction: column;
+  background: linear-gradient(180deg, rgba(6,10,14,.9), rgba(3,5,9,.94));
+  border: 1px solid color-mix(in srgb, var(--nc) 35%, transparent);
+  box-shadow: 0 0 40px color-mix(in srgb, var(--nc) 12%, transparent), 0 20px 60px rgba(0,0,0,.5);
+  backdrop-filter: blur(16px);
+  animation: arrive .4s cubic-bezier(.2,.7,.2,1) both;
+}
+/* scan line sweeping down as the transmission comes in */
+.card::before {
+  content: '';
+  position: absolute;
+  left: 0; right: 0; top: 0;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, var(--nc), transparent);
+  box-shadow: 0 0 12px var(--nc);
+  animation: scan 1.1s ease-out both;
+  pointer-events: none;
+}
+@keyframes arrive { from { opacity: 0; transform: translateX(28px) scale(.98) } }
+@keyframes scan { from { top: 0; opacity: 1 } to { top: 100%; opacity: 0 } }
+
+.head {
+  padding: 16px 18px 12px;
+  border-bottom: 1px solid var(--line);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--nc) 9%, transparent), transparent 70%);
+}
+.kicker {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 10px;
+  letter-spacing: .2em;
+  text-transform: uppercase;
+  color: var(--nc);
+}
+.dot {
+  width: 6px; height: 6px;
+  border-radius: 50%;
+  background: var(--nc);
+  box-shadow: 0 0 8px var(--nc);
+  animation: blink 1.4s steps(2) infinite;
+}
+@keyframes blink { 50% { opacity: .3 } }
+.title {
+  font-family: 'Space Grotesk', sans-serif;
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -.01em;
+  margin-top: 4px;
+}
+
+.body {
+  overflow-y: auto;
+  padding: 16px 18px 6px;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--nc) 30%, transparent) transparent;
+  overscroll-behavior: contain;
+}
+.body > * { animation: fadeUp .45s cubic-bezier(.2,.7,.2,1) both; }
+.body > :nth-child(2) { animation-delay: .08s; }
+.body > :nth-child(n+3) { animation-delay: .14s; }
+@keyframes fadeUp { from { opacity: 0; transform: translateY(8px) } }
+
+.foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--line);
+  font-size: 10px;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+}
+.hint { color: var(--dim); }
+.action {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--nc);
+  text-decoration: none;
+  border: 1px solid color-mix(in srgb, var(--nc) 40%, transparent);
+  padding: 5px 10px;
+  transition: background .15s;
+}
+.action:hover { background: color-mix(in srgb, var(--nc) 12%, transparent); }
+.action kbd, .foot kbd {
+  font: inherit;
+  font-size: 9.5px;
+  color: var(--txt);
+  border: 1px solid rgba(255,255,255,.3);
+  padding: 0 5px;
+}
+
+.channel {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 14px;
+  padding: 16px;
+  border: 1px solid color-mix(in srgb, var(--nc) 35%, transparent);
+  background: color-mix(in srgb, var(--nc) 5%, transparent);
+  color: var(--txt);
+  text-decoration: none;
+  font-size: 14px;
+  transition: background .15s;
+}
+.channel:hover { background: color-mix(in srgb, var(--nc) 12%, transparent); }
+.channelKey { font-size: 10px; letter-spacing: .18em; text-transform: uppercase; color: var(--nc); }
+.channelVal { overflow-wrap: anywhere; }
+
+/* phones: a sheet along the bottom, above the console */
+@media (max-width: 720px) {
+  .card {
+    top: auto;
+    left: 10px;
+    right: 10px;
+    width: auto;
+    /* sits above the joystick, so you can still walk away */
+    bottom: calc(var(--con-h, 36px) + 146px);
+    max-height: 40dvh;
+    animation-name: rise;
+  }
+  .title { font-size: 19px; }
+  @keyframes rise { from { opacity: 0; transform: translateY(24px) } }
+}

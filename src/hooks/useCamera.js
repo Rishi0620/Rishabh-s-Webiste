@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 
 // ── useCamera ──────────────────────────────────────────────────────────────────
-// All input: WASD / arrows, captured-mouse look, touch drag, ESC.
+// All input: WASD / arrows, Shift to run or boost, Space to jump, captured-mouse look, touch drag, ESC.
 // Talks to the scene through the controls returned by useScene.
 //
 // lookMode = the visitor is inside the 3D space with no panel open. In that mode the cursor is
@@ -15,6 +15,8 @@ const MOVE_KEYS = {
   d: 'd', arrowright: 'd',
   q: 'q',
   e: 'e',
+  ' ': 'jump',
+  shift: 'run',
 }
 
 const LOOK_SENS = 0.0022
@@ -35,7 +37,7 @@ function canCapture(canvas) {
 const toNdcX = (x) => (x / window.innerWidth) * 2 - 1
 const toNdcY = (y) => -(y / window.innerHeight) * 2 + 1
 
-export function useCamera({ canvasRef, entered, lookMode, onExit, setKey, nudgeLook, pick }) {
+export function useCamera({ canvasRef, entered, lookMode, onExit, onEscape, setKey, nudgeLook, pick }) {
   const [captured, setCaptured] = useState(false)
   const [captureSupported, setCaptureSupported] = useState(false)
   const lastTap = useRef(0)
@@ -43,6 +45,8 @@ export function useCamera({ canvasRef, entered, lookMode, onExit, setKey, nudgeL
   const expectRelease = useRef(false)
   const onExitRef = useRef(onExit)
   onExitRef.current = onExit
+  const onEscapeRef = useRef(onEscape)
+  onEscapeRef.current = onEscape
   const lookModeRef = useRef(lookMode)
   lookModeRef.current = lookMode
 
@@ -50,6 +54,8 @@ export function useCamera({ canvasRef, entered, lookMode, onExit, setKey, nudgeL
   const capture = useCallback(() => {
     const canvas = canvasRef.current
     if (!canCapture(canvas)) return
+    // a focused button would otherwise be pressed again by Space (jump)
+    if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body) document.activeElement.blur()
     wantCapture.current = true
     if (document.pointerLockElement === canvas) return
     try {
@@ -118,8 +124,9 @@ export function useCamera({ canvasRef, entered, lookMode, onExit, setKey, nudgeL
       if (isTyping(e) || e.metaKey || e.ctrlKey || e.altKey) return
       const k = e.key.toLowerCase()
       if (MOVE_KEYS[k]) setKey(MOVE_KEYS[k], true)
+      if (k === ' ' && entered) e.preventDefault()
       // only reaches us when the cursor isn't captured; a captured Esc arrives as a lock change
-      if (k === 'escape' && entered) onExitRef.current?.()
+      if (k === 'escape' && entered) onEscapeRef.current?.()
     }
     // key-up always clears, so a key can't stick when focus moves into the console mid-press
     const up = (e) => {

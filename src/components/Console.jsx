@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback } from 'react'
 import styles from './Console.module.css'
 import { NODES, NODE_MAP } from '../data/graph'
 import { CONTACT, PROFILE, PROJECTS } from '../data/content'
+import { BODY_MAP } from '../data/system'
 import { useCssVarHeight } from '../hooks/useCssVarHeight'
 
 const MAX_LINES = 300
@@ -9,24 +10,26 @@ const MAX_LINES = 300
 const BOOT = [
   ['  ╦ ╦┌─┐┌─┐┬─┐╔═╗╔═╗', 'ok', 0],
   ['  ║ ║└─┐├┤ ├┬┘║ ║╚═╗', 'ok', 50],
-  ['  ╚═╝└─┘└─┘┴└─╚═╝╚═╝   v1.1.0', 'ok', 100],
+  ['  ╚═╝└─┘└─┘┴└─╚═╝╚═╝   v2.0.0', 'ok', 100],
   ['', 'out', 200],
   ['[ BOOT ] Loading kernel modules:', 'sys', 280],
   ['  ├─ Personality ........................... OK', 'ok', 370],
   ['  ├─ O(1) Memory Management ............... ACTIVE', 'ok', 450],
-  ['  ├─ Three.js 3D Runtime .................. OK', 'ok', 530],
+  ['  ├─ Star system · 1 star, 7 worlds ....... OK', 'ok', 530],
   ['  ├─ CoffeeLevel.monitor .................. 76% ☕', 'ok', 610],
   ['  └─ ProcrastinationBlocker ............... ENABLED', 'ok', 690],
   ['', 'out', 740],
   ['[ NET  ] Signal lock acquired · latency 4ms ✓', 'ok', 820],
-  ["System ready. Type 'help' for commands.", 'sys', 900],
+  ["System ready. Type 'help' for commands, or 'land halcyon'.", 'sys', 900],
 ]
 
 const HELP = [
   ['help',           'list available commands'],
   ['whoami',         'operator identity'],
   ['ls',             'list nodes'],
-  ['goto <node>',    'fly to node'],
+  ['goto <node>',    'fly to a world'],
+  ['land [world]',   'land and walk among its beacons'],
+  ['orbit',          'leave the surface for orbit'],
   ['projects',       'list projects'],
   ['open <project>', 'open a project\'s live site or repo'],
   ['contact',        'open contact channels'],
@@ -35,7 +38,10 @@ const HELP = [
   ['clear',          'clear console buffer'],
 ]
 
-const COMMANDS = ['help', 'whoami', 'ls', 'goto', 'projects', 'open', 'contact', 'sudo', 'clear']
+const COMMANDS = ['help', 'whoami', 'ls', 'goto', 'land', 'orbit', 'projects', 'open', 'contact', 'sudo', 'clear']
+const WORLD_IDS = Object.keys(BODY_MAP)
+// `land halcyon` works as well as `land about`
+const WORLD_BY_NAME = Object.fromEntries(Object.entries(BODY_MAP).map(([id, b]) => [b.name.toLowerCase(), id]))
 const NODE_IDS = NODES.map(n => n.id)
 
 const slug = (name) => name.toLowerCase().replace(/[^a-z0-9]/g, '')
@@ -48,13 +54,14 @@ function complete(input) {
   const [head, arg] = parts
   const pool =
     head === 'goto' || head === 'cd' ? NODE_IDS :
+    head === 'land' ? WORLD_IDS :
     head === 'open' ? PROJECT_SLUGS :
     head === 'sudo' ? ['hire', 'oc'] : []
   const match = pool.find(c => c.startsWith(arg))
   return match ? `${head} ${match}` : null
 }
 
-export function Console({ onGoto }) {
+export function Console({ onGoto, onLand, onTakeoff, current, mode }) {
   const [lines, setLines]       = useState([])
   const [input, setInput]       = useState('')
   const [open, setOpen]         = useState(false)
@@ -118,6 +125,30 @@ export function Console({ onGoto }) {
         }
         break
       }
+
+      case 'land': {
+        const arg = rest[0]?.replace(/^\/+|\/+$/g, '')
+        const target = (arg && (WORLD_BY_NAME[arg] || arg)) || current
+        if (mode !== 'space') {
+          print(mode === 'surface' ? "land: you're already on the ground — try 'orbit'" : 'land: hold on, in transit', 'err')
+        } else if (!BODY_MAP[target]) {
+          print(`land: ${target || '?'} has no surface — worlds: ${WORLD_IDS.join(', ')}`, 'err')
+        } else {
+          print(`descending to ${BODY_MAP[target].name} (/${target}) ...`, 'sys')
+          onLand?.(target)
+        }
+        break
+      }
+
+      case 'orbit':
+      case 'takeoff':
+        if (mode === 'surface') {
+          print('lifting off ...', 'sys')
+          onTakeoff?.()
+        } else {
+          print('orbit: already in space', 'err')
+        }
+        break
 
       case 'projects':
         print([
@@ -183,7 +214,7 @@ export function Console({ onGoto }) {
       default:
         print(`zsh: command not found: ${head} — try 'help'`, 'err')
     }
-  }, [print, onGoto])
+  }, [print, onGoto, onLand, onTakeoff, current, mode])
 
   const onKeyDown = useCallback((e) => {
     if (e.key === 'Enter') {
@@ -246,9 +277,9 @@ export function Console({ onGoto }) {
       <div className={styles.tab}>
         <div className={styles.tabLeft}>
           <span className={styles.onDot}>●</span>
-          tty/0 · UserOS 1.0
-          <span className={styles.sep}>|</span>
-          <span>{lines.length} lines</span>
+          tty/0 · UserOS 2.0
+          <span className={`${styles.sep} ${styles.lineCount}`}>|</span>
+          <span className={styles.lineCount}>{lines.length} lines</span>
         </div>
         <div className={styles.tabRight}>
           <button className={styles.tabBtn} onClick={() => setOpen(o => !o)} aria-expanded={open}>
