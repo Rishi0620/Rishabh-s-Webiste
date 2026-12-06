@@ -93,7 +93,7 @@ export function SurfaceHUD({ planetId, accent, getTelemetry, onTravel, onTakeoff
   }, [getTelemetry])
 
   if (!tm?.stations) return null
-  const g = (type.gravity / 1.6 / 9.81).toFixed(2)
+  const g = (type.gravity / 9.81).toFixed(2)
 
   return (
     <>

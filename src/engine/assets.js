@@ -5,13 +5,12 @@ import * as THREE from 'three'
 // (or set off to land), and never on phones, narrow screens or slow or data-saving connections:
 // there the procedural look stays. The loaders themselves are split out of the main bundle.
 
-const WORLD_ASSETS = {
-  ocean: {
-    dir: '/worlds/halcyon/',
-    models: { console: 'console.glb', beacon: 'beacon.glb', rock: 'rock.glb', tree: 'fir.glb' },
-    ground: ['grass', 'sand', 'rock'],
-  },
-}
+// where each kind of world's assets live; the console and beacons are shared by every world
+const WORLD_DIRS = { ocean: 'halcyon', mars: 'ares', volcanic: 'pyra', ice: 'cryo', moon: 'selene', desert: 'khepri' }
+const COMMON = '/worlds/common/'
+// models only some worlds have: HALCYON's firs, CRYO's ice spires
+const EXTRAS = { ocean: { tree: 'fir.glb' }, ice: { spires: 'spires.glb' } }
+const LAYERS = ['base', 'low', 'steep']
 
 export function assetsEnabled(quality) {
   if (quality === 'low') return false
@@ -25,11 +24,10 @@ const cache = new Map()
 // Resolves to { models, ground } for a kind of world, or null when it has none, they are turned
 // off, or they failed to load. Starts the download once; later calls share it.
 export function loadWorldAssets(type, quality, renderer) {
-  const spec = WORLD_ASSETS[type]
-  if (!spec || !assetsEnabled(quality)) return Promise.resolve(null)
+  if (!WORLD_DIRS[type] || !assetsEnabled(quality)) return Promise.resolve(null)
   if (!cache.has(type)) {
     // a failure is final for this visit: the procedural world is complete without them
-    cache.set(type, fetchAssets(spec, renderer).catch((err) => {
+    cache.set(type, fetchAssets(type, renderer).catch((err) => {
       console.warn(`world assets for '${type}' failed to load; keeping the procedural look`, err)
       return null
     }))
@@ -51,44 +49,57 @@ function cutoutFoliage(material) {
   material.customProgramCacheKey = () => 'foliage-cutout'
 }
 
-async function fetchAssets(spec, renderer) {
-  const [{ GLTFLoader }, { DRACOLoader }] = await Promise.all([
+let loaders = null
+function getLoaders() {
+  loaders ??= Promise.all([
     import('three/examples/jsm/loaders/GLTFLoader.js'),
     import('three/examples/jsm/loaders/DRACOLoader.js'),
-  ])
-  const draco = new DRACOLoader().setDecoderPath('/draco/')
-  const gltf = new GLTFLoader().setDRACOLoader(draco)
-  const textures = new THREE.TextureLoader()
-  const anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy())
+  ]).then(([{ GLTFLoader }, { DRACOLoader }]) => ({
+    gltf: new GLTFLoader().setDRACOLoader(new DRACOLoader().setDecoderPath('/draco/')),
+    textures: new THREE.TextureLoader(),
+  }))
+  return loaders
+}
 
-  const texture = (url, color) => textures.loadAsync(spec.dir + url).then((t) => {
+// each model once, however many worlds use it
+const models = new Map()
+function loadModel(url) {
+  if (!models.has(url)) {
+    models.set(url, getLoaders().then(({ gltf }) => gltf.loadAsync(url)).then(({ scene }) => {
+      // shared between visits: a surface's dispose() leaves anything marked `keep` alone
+      scene.traverse((o) => {
+        if (!o.isMesh) return
+        o.geometry.userData.keep = true
+        o.material.userData.keep = true
+        // the models are closed, so their insides never show: draw front faces only
+        if (o.material.name !== 'needles') o.material.side = THREE.FrontSide
+        else cutoutFoliage(o.material)
+      })
+      return scene
+    }))
+    // let a failed model be tried again on another world
+    models.get(url).catch(() => models.delete(url))
+  }
+  return models.get(url)
+}
+
+async function fetchAssets(type, renderer) {
+  const dir = `/worlds/${WORLD_DIRS[type]}/`
+  const { textures } = await getLoaders()
+  const anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy())
+  const texture = (url, color) => textures.loadAsync(dir + url).then((t) => {
     t.wrapS = t.wrapT = THREE.RepeatWrapping
     t.anisotropy = anisotropy
     t.colorSpace = color ? THREE.SRGBColorSpace : THREE.NoColorSpace
     return t
   })
-
-  const names = Object.keys(spec.models)
-  const [scenes, ground] = await Promise.all([
-    Promise.all(names.map((k) => gltf.loadAsync(spec.dir + spec.models[k]).then((g) => g.scene))),
-    Promise.all(spec.ground.map((k) => Promise.all([texture(`ground-${k}-color.webp`, true), texture(`ground-${k}-normal.webp`, false)]))),
+  const urls = { console: COMMON + 'console.glb', beacon: COMMON + 'beacon.glb', rock: dir + 'rock.glb' }
+  for (const [k, file] of Object.entries(EXTRAS[type] ?? {})) urls[k] = dir + file
+  const names = Object.keys(urls)
+  const [scenes, maps] = await Promise.all([
+    Promise.all(names.map((k) => loadModel(urls[k]))),
+    Promise.all(LAYERS.map((k) => Promise.all([texture(`ground-${k}-color.webp`, true), texture(`ground-${k}-normal.webp`, false)]))),
   ])
-  draco.dispose()
-
-  const models = Object.fromEntries(names.map((k, i) => [k, scenes[i]]))
-  // shared between visits: a surface's dispose() leaves anything marked `keep` alone
-  for (const scene of scenes) {
-    scene.traverse((o) => {
-      if (!o.isMesh) return
-      o.geometry.userData.keep = true
-      o.material.userData.keep = true
-      // the models are closed, so their insides never show: draw front faces only
-      if (o.material.name !== 'needles') o.material.side = THREE.FrontSide
-      else cutoutFoliage(o.material)
-    })
-  }
-  return {
-    models,
-    ground: Object.fromEntries(spec.ground.map((k, i) => [k, { color: ground[i][0], normal: ground[i][1] }])),
-  }
+  const ground = Object.fromEntries(LAYERS.map((k, i) => [k, { color: maps[i][0], normal: maps[i][1] }]))
+  return { models: Object.fromEntries(names.map((k, i) => [k, scenes[i]])), ground }
 }

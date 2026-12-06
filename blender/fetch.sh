@@ -1,5 +1,6 @@
 #!/bin/zsh
-# Downloads the Poly Haven (CC0) sources the Blender scripts start from into blender/cache/.
+# Downloads the Poly Haven (CC0) sources the Blender scripts start from into blender/cache/:
+# every ground scan and boulder scan named in worlds.py, plus the fir's bark.
 set -euo pipefail
 cd "$(dirname "$0")"
 mkdir -p cache
@@ -11,6 +12,7 @@ map() {
   local json url
   json=$(curl -sf -A "$UA" "https://api.polyhaven.com/files/$a")
   for m in "$@"; do
+    [[ -f "cache/${a}_${m:l}.jpg" ]] && continue
     url=$(print -r -- "$json" | python3 -c "import json,sys; d=json.load(sys.stdin); k=next(k for k in d if k.lower()=='${m:l}'); print(d[k]['1k']['jpg']['url'])")
     curl -sf -A "$UA" "$url" -o "cache/${a}_${m:l}.jpg" && echo "  $a $m"
   done
@@ -19,6 +21,7 @@ map() {
 # model <asset>: the 1K glTF of a model with its textures, in cache/<asset>/
 model() {
   local a=$1
+  [[ -f "cache/$a/${a}_1k.gltf" ]] && return
   mkdir -p "cache/$a"
   curl -sf -A "$UA" "https://api.polyhaven.com/files/$a" | python3 -c "
 import json, sys
@@ -33,8 +36,12 @@ for path, f in g['include'].items():
 }
 
 echo "Fetching from polyhaven.com:"
-map rocky_terrain_02 Diffuse nor_gl
-map aerial_beach_01 Diffuse nor_gl
-map aerial_rocks_02 Diffuse nor_gl
+python3 -c "
+import sys; sys.path.insert(0, '.')
+from worlds import WORLDS
+for w in WORLDS.values():
+    for asset, *_ in w['ground'].values(): print('map', asset)
+    print('model', w['rock'][0])" | sort -u | while read -r kind asset; do
+  if [[ $kind == map ]]; then map "$asset" Diffuse nor_gl; else model "$asset"; fi
+done
 map pine_sapling_small bark_diff
-model rock_moss_set_02

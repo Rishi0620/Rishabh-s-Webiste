@@ -3,7 +3,7 @@ import { BODIES, TYPES, orbitPosition, surfaceRadius } from '../data/system'
 import { createHeightField, withPlazas, buildTerrain, slopeAt } from './terrain'
 import { createPlanet, createRing } from './bodies'
 import { createStars } from './sky'
-import { withSurfaceDetail, groundMaterial, waterMaterial, lavaMaterial, beamMaterial, createWeather } from './materials'
+import { withSurfaceDetail, groundMaterial, dustedRock, waterMaterial, lavaMaterial, beamMaterial, createWeather } from './materials'
 import { loadWorldAssets } from './assets'
 import { createNoise3D, mulberry32 } from './noise'
 
@@ -13,6 +13,8 @@ import { createNoise3D, mulberry32 } from './noise'
 // directions, so the sun and the other worlds hang in the sky where they really are.
 
 export const EYE_HEIGHT = 1.7
+// half the walker's width, kept clear of anything solid
+const BODY_RADIUS = 0.35
 const UP = new THREE.Vector3(0, 1, 0)
 const SUN_ELEVATION = 0.29 // ~17° above the horizon at the landing site
 
@@ -58,7 +60,8 @@ void main() {
   sky += sunCol * glowTint * (pow(mu, 28.0) * 0.16 + pow(mu, 400.0) * 0.9) * max(uDensity, 0.15) * (0.3 + 0.7 * day);
   sky += sunCol * smoothstep(0.99955, 0.99972, mu) * 6.0 * uSunDisc;
 
-  float night = 1.0 - day * uDensity;
+  // with no air the sky stays black by day, but eyes adapted to sunlit ground lose the faint glow
+  float night = 1.0 - day * mix(0.8, 1.0, uDensity);
   sky += textureCube(uNebula, d).rgb * night * 1.5;
   gl_FragColor = vec4(sky, 1.0);
 }
@@ -366,6 +369,36 @@ export function buildSurface({ renderer, body, stations, accent, nebula, starGeo
 
   // ── scenery ───────────────────────────────────────────────────────────────
   const sites = [{ n: spawnN, r: 8 }, { n: padN, r: 9 }, ...siteDirs.map(n => ({ n, r: 7 }))]
+  // trails: the way from the landing site to every beacon, and between neighbouring beacons, stays clear
+  const trail = []
+  const lay = (a, b) => {
+    const ang = Math.acos(Math.min(1, a.dot(b)))
+    const steps = Math.ceil((ang * R) / 2)
+    for (let k = 0; k <= steps; k++) {
+      const t = k / steps
+      trail.push(a.clone().multiplyScalar(Math.sin((1 - t) * ang)).addScaledVector(b, Math.sin(t * ang)).divideScalar(Math.sin(ang)))
+    }
+  }
+  siteDirs.forEach((n, i) => {
+    lay(spawnN, n)
+    if (count > 2) lay(n, siteDirs[(i + 1) % count])
+  })
+  const trailCos = Math.cos(3 / R)
+  // how big something here can be without spilling onto a trail, the landing site, the pad or a plinth
+  const keep = [{ n: spawnN, r: 3 }, { n: padN, r: 6.5 }, ...siteDirs.map(n => ({ n, r: 4.5 }))]
+  const roomAt = (n) => {
+    let room = Infinity
+    for (const t of trail) room = Math.min(room, R * Math.acos(Math.min(1, t.dot(n))) - 2)
+    for (const k of keep) room = Math.min(room, R * Math.acos(Math.min(1, k.n.dot(n))) - k.r)
+    return room
+  }
+
+  // things you can't walk through: a footprint radius around a direction from the centre
+  const colliders = []
+  const solid = (n, r) => {
+    const a = (r + BODY_RADIUS) / R
+    colliders.push({ n: n.clone(), cos: Math.cos(a), sin: Math.sin(a) })
+  }
   const capDir = (center, maxAngle) => {
     const ct = 1 - rand() * (1 - Math.cos(maxAngle))
     const st = Math.sqrt(1 - ct * ct)
@@ -385,6 +418,7 @@ export function buildSurface({ renderer, body, stations, accent, nebula, starGeo
       if (opts.maxH !== undefined && h > opts.maxH) continue
       if (opts.minH !== undefined && h < opts.minH) continue
       if (sites.some(s => s.n.dot(n) > Math.cos(s.r / R))) continue
+      if (trail.some(t => t.dot(n) > trailCos)) continue
       if (opts.maxSlope !== undefined && slopeAt(height, R, n) > opts.maxSlope) continue
       place(n, h, placed++)
     }
@@ -407,11 +441,14 @@ export function buildSurface({ renderer, body, stations, accent, nebula, starGeo
   rocks.castShadow = true
   rocks.receiveShadow = true
   const placedRocks = scatter(rockCount, { above: 0.3 }, (n, h, i) => {
-    const s = 0.25 + Math.pow(rand(), 3.5) * 2.6
+    // big boulders out in the open, only stones by the paths
+    const s = Math.max(0.2, Math.min(0.25 + Math.pow(rand(), 3.5) * 2.6, roomAt(n) / 1.3))
     pv.copy(n).multiplyScalar(R + h - s * 0.25)
     alignTo(n, rand() * 6.28, q)
     sv.set(s * (0.8 + rand() * 0.5), s * (0.7 + rand() * 0.6), s * (0.8 + rand() * 0.5))
     rocks.setMatrixAt(i, m4.compose(pv, q, sv))
+    // a stone you can step over is no obstacle; anything above knee height is
+    if (sv.y * 0.66 - s * 0.25 > 0.4) solid(n, Math.max(sv.x, sv.z) * 0.85)
     rocks.setColorAt(i, col.setScalar(0.75 + rand() * 0.4))
   })
   rocks.count = placedRocks
@@ -436,6 +473,8 @@ export function buildSurface({ renderer, body, stations, accent, nebula, starGeo
       canopy.setMatrixAt(i, m4)
       trunks.setMatrixAt(i, m4)
       canopy.setColorAt(i, col.setHSL(0.27 + rand() * 0.07, 0.35 + rand() * 0.2, 0.42 + rand() * 0.16))
+      // the trunk and the stiff lower boughs
+      solid(n, s * 0.75)
     })
     canopy.count = trunks.count = placed
     scene.add(canopy, trunks)
@@ -443,6 +482,7 @@ export function buildSurface({ renderer, body, stations, accent, nebula, starGeo
   }
 
   // ice spires
+  let spires = null
   if (body.type === 'ice') {
     const crystalCount = low ? 80 : 180
     const crystals = new THREE.InstancedMesh(
@@ -450,17 +490,23 @@ export function buildSurface({ renderer, body, stations, accent, nebula, starGeo
       new THREE.MeshStandardMaterial({ color: '#cfefff', emissive: '#2a8cc8', emissiveIntensity: 0.45, roughness: 0.12, metalness: 0.1 }),
       crystalCount
     )
-    crystals.castShadow = true
+    crystals.castShadow = crystals.receiveShadow = true
+    const spots = []
     const placed = scatter(crystalCount, {}, (n, h, i) => {
-      const s = 0.3 + Math.pow(rand(), 2) * 1.4
+      // sized so even the photo-real clusters (1.5 times as wide) stay off the trails
+      const s = Math.max(0.25, Math.min(0.3 + Math.pow(rand(), 2) * 1.4, roomAt(n) / 1.5))
+      const tall = 2.2 + rand() * 1.6
       pv.copy(n).multiplyScalar(R + h + s * 0.6)
       alignTo(n, rand() * 6.28, q)
       q.multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler((rand() - 0.5) * 0.6, 0, (rand() - 0.5) * 0.6)))
-      sv.set(s * 0.45, s * (2.2 + rand() * 1.6), s * 0.45)
+      sv.set(s * 0.45, s * tall, s * 0.45)
       crystals.setMatrixAt(i, m4.compose(pv, q, sv))
+      spots.push({ n: n.clone(), h, s, tall, collider: colliders.length })
+      solid(n, s * 0.45)
     })
     crystals.count = placed
     scene.add(crystals)
+    spires = { mesh: crystals, spots }
   }
 
   const weatherKind = { ice: 'snow', mars: 'dust', desert: 'dust', volcanic: 'embers' }[body.type]
@@ -502,6 +548,8 @@ export function buildSurface({ renderer, body, stations, accent, nebula, starGeo
     pad.add(post, bulb)
   }
   scene.add(pad)
+  pad.updateMatrixWorld()
+  pad.children.forEach(c => { if (c.userData.blink !== undefined) solid(c.getWorldPosition(new THREE.Vector3()).normalize(), 0.12) })
 
   // ── launch console: at the pad's edge, facing the beacons; look at it and click to return to orbit
   const toSpawn = spawnN.clone().addScaledVector(padN, -spawnN.dot(padN)).normalize()
@@ -536,6 +584,7 @@ export function buildSurface({ renderer, body, stations, accent, nebula, starGeo
   pedestal.userData.pad = screen.userData.pad = bezel.userData.pad = true
   launch.add(pedestal, mount, arrow, arrowRing)
   scene.add(launch)
+  solid(consoleN, 0.8)
 
   // a pale column of light over the pad, so you can find your way back from anywhere
   const padBeam = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 160, 14, 1, true).translate(0, 80, 0), beamMaterial('#ffe8c2'))
@@ -601,9 +650,24 @@ export function buildSurface({ renderer, body, stations, accent, nebula, starGeo
     pylon.userData.stationIndex = core.userData.stationIndex = base.userData.stationIndex = i
     pickables.push(pylon, core, base)
     group.add(base, pylon, edges, core, ringA, ringB, beam, floorRing, label)
+    // the pylon and its buttress fins; the plinth itself is a step you climb onto
+    solid(n, 1.35)
     scene.add(group)
     return { group, base, pylon, edges, core, ringA, ringB, beam, label, n, ground: g, phase: rand() * 6.28 }
   })
+
+  // where your feet rest: the pad deck and beacon plinths, the ground, or treading water with your eyes just above it
+  const platforms = [
+    { n: padN, cos: Math.cos(5.1 / R), top: padGround + 0.3 },
+    ...beacons.map(b => ({ n: b.n, cos: Math.cos(3.2 / R), top: b.ground + 0.4 })),
+  ]
+  const floorAt = (n) => {
+    for (const p of platforms) if (n.dot(p.n) > p.cos) return p.top
+    const h = height(n.x, n.y, n.z)
+    if (type.sea === 'water') return Math.max(h, sea - (EYE_HEIGHT - 0.3))
+    if (type.sea === 'lava') return Math.max(h, sea + 0.05)
+    return h
+  }
 
   // three lights follow the nearest beacons, so every beacon can light its surroundings at night
   const lightPool = [0, 1, 2].map(() => {
@@ -636,7 +700,8 @@ export function buildSurface({ renderer, body, stations, accent, nebula, starGeo
     skyDome.position.copy(camera.position)
     stars.position.copy(camera.position)
     stars.material.uniforms.uTime.value = t
-    stars.material.uniforms.uOpacity.value = 1 - day * Math.min(1, air * 1.1)
+    // airless: the stars stay, dimmed by the glare of the sunlit ground
+    stars.material.uniforms.uOpacity.value = 1 - day * Math.max(0.6, Math.min(1, air * 1.1))
 
     if (scene.fog) scene.fog.color.copy(fogNight).lerp(fogDay, day).lerp(sunset, lowSun * day * 0.25)
 
@@ -745,13 +810,13 @@ export function buildSurface({ renderer, body, stations, accent, nebula, starGeo
 
   function applyAssets({ models, ground }) {
     const old = terrain.material
-    terrain.material = groundMaterial({ ground, R })
+    terrain.material = groundMaterial({ ground, R, type: body.type })
     old.dispose()
 
     const rock = meshesOf(models.rock)[0]
     rocks.material.dispose()
     rocks.geometry = rock.geometry
-    rocks.material = rock.material
+    rocks.material = dustedRock(rock.material, { type: body.type, ground })
     rocks.boundingSphere = null
 
     if (forest) {
@@ -770,6 +835,31 @@ export function buildSurface({ renderer, body, stations, accent, nebula, starGeo
         forest.canopy.setColorAt(i, col.setRGB(0.82 + rand() * 0.22, 0.88 + rand() * 0.16, 0.8 + rand() * 0.2))
       }
       forest.canopy.instanceColor.needsUpdate = true
+    }
+
+    if (spires && models.spires) {
+      // penitentes: fields of sun-sculpted ice blades, every one leaning towards the sun
+      const ice = meshesOf(models.spires)[0]
+      const mesh = spires.mesh
+      mesh.material.dispose()
+      mesh.geometry = ice.geometry
+      mesh.material = ice.material
+      spires.spots.forEach((d, i) => {
+        const toSun = sunDir.clone().addScaledVector(d.n, -sunDir.dot(d.n))
+        if (toSun.lengthSq() < 1e-8) toSun.copy(tangentFrame(d.n).north)
+        const z = toSun.normalize().negate()
+        q.setFromRotationMatrix(m4.makeBasis(new THREE.Vector3().crossVectors(d.n, z), d.n, z))
+        const half = d.s * (0.9 + (d.tall - 2.2) * 0.4)
+        sv.set(d.s * 1.5, half, d.s * 1.5)
+        pv.copy(d.n).multiplyScalar(R + d.h + half * 0.8)
+        mesh.setMatrixAt(i, m4.compose(pv, q, sv))
+        const c = colliders[d.collider]
+        const a = (d.s * 1.2 + BODY_RADIUS) / R
+        c.cos = Math.cos(a)
+        c.sin = Math.sin(a)
+      })
+      mesh.instanceMatrix.needsUpdate = true
+      mesh.boundingSphere = null
     }
 
     launch.remove(pedestal)
@@ -813,10 +903,13 @@ export function buildSurface({ renderer, body, stations, accent, nebula, starGeo
     firstBeacon: siteDirs[0],
     // the launch console: where it stands, and where to stand to use it
     pad: { n: consoleN, spot: consoleSpot },
-    // things you can't walk through
-    obstacles: [...siteDirs, consoleN],
+    colliders,
     stations: stations.map((st, i) => ({ ...st, index: i, n: siteDirs[i], top: beacons[i].group.position.clone().addScaledVector(siteDirs[i], 7) })),
-    groundAt,
+    floorAt,
+    // bare ground height, and what (if anything) fills the low ground: 'water', 'lava' or null
+    heightAt: (n) => height(n.x, n.y, n.z),
+    liquid: type.sea ?? null,
+    sea,
     gravity: type.gravity,
     pickables,
     update,

@@ -291,7 +291,7 @@ for mat in model.data.materials:
     nt.links.new(sep.outputs[0], g.inputs['Occlusion'])
 
 print('TRIS', WHICH, tris(model))
-export_glb(os.path.join(OUT, f'{WHICH}.glb'), [model])
+export_glb(os.path.join(out_dir('common'), f'{WHICH}.glb'), [model])
 
 # ── preview render, with the AO multiplied in so it shows ─────────────────────
 for mat in model.data.materials:

@@ -103,7 +103,7 @@ for p in trunk.data.polygons:
     p.use_smooth = True
 
 print('TRIS needles', tris(foliage), 'trunk', tris(trunk))
-export_glb(os.path.join(OUT, 'fir.glb'), [foliage, trunk])
+export_glb(os.path.join(out_dir('halcyon'), 'fir.glb'), [foliage, trunk])
 
 # ── preview render ───────────────────────────────────────────────────────────
 studio(target_height=TOP, cam_dir=(1.0, -1.6, 0.35), look_z=TOP * 0.48, size=(700, 900))

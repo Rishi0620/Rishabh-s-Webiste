@@ -4,9 +4,16 @@ import bpy, bmesh, math, random, os, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 CACHE = os.path.join(HERE, 'cache')        # Poly Haven downloads (fetch.sh) and in-between files
 RENDERS = os.path.join(HERE, 'renders')    # preview stills of each asset
-OUT = os.path.join(os.path.dirname(HERE), 'public', 'worlds', 'halcyon')
-for d in (CACHE, RENDERS, OUT):
+PUBLIC = os.path.join(os.path.dirname(HERE), 'public', 'worlds')
+for d in (CACHE, RENDERS):
     os.makedirs(d, exist_ok=True)
+
+
+def out_dir(world):
+    """public/worlds/<world>/, where the site loads a world's assets from ('common' is shared)."""
+    d = os.path.join(PUBLIC, world)
+    os.makedirs(d, exist_ok=True)
+    return d
 
 
 def reset():
