@@ -1,20 +1,24 @@
 import styles from './Panel.module.css'
 import { NODES, NEON_COLORS } from '../data/graph'
+import { BODY_MAP, STAR, TYPES } from '../data/system'
+import { STATIONS } from '../data/stations'
 import { PROJECTS, EXPERIENCE, SKILLS, CONTACT, AVAILABILITY, ARCHIVE, PROFILE } from '../data/content'
+
+export { styles as panelStyles }
 
 const COLORS = { sig: 'var(--sig)', vio: 'var(--vio)', amb: 'var(--amb)' }
 const VIO_TAG = { color: 'var(--vio)', borderColor: 'rgba(184,156,255,.22)' }
 
 // ── shared primitives ──────────────────────────────────────────────────────────
-function SectionLabel({ children }) {
+export function SectionLabel({ children }) {
   return <div className={styles.sectionLabel}>{children}</div>
 }
 
-function ExtLink({ href, className, children }) {
+export function ExtLink({ href, className, children }) {
   return <a href={href} className={className} target="_blank" rel="noopener noreferrer">{children}</a>
 }
 
-function SkillBar({ label, value, color, sub }) {
+export function SkillBar({ label, value, color, sub }) {
   return (
     <div className={styles.sk}>
       <div className={styles.skHead}>
@@ -41,7 +45,7 @@ function StatusPill({ color, children }) {
   )
 }
 
-function ProjectCard({ p }) {
+export function ProjectCard({ p }) {
   const ac = COLORS[p.accentColor] || COLORS.sig
   const sc = COLORS[p.statusColor] || COLORS.sig
   const { live, repo } = p.links
@@ -77,7 +81,7 @@ function ProjectCard({ p }) {
   )
 }
 
-function TraceRow({ entry, last }) {
+export function TraceRow({ entry, last }) {
   const isAcad = entry.kind === 'ACAD'
   const kc = isAcad ? 'var(--sig)' : 'var(--vio)'
   const running = entry.status === 'RUNNING'
@@ -114,7 +118,7 @@ function TraceRow({ entry, last }) {
   )
 }
 
-function RadarChart({ axes, values }) {
+export function RadarChart({ axes, values }) {
   const cx = 90, cy = 90, radius = 62, n = axes.length
   const point = (i, v) => {
     const angle = (Math.PI * 2 * i) / n - Math.PI / 2
@@ -158,7 +162,7 @@ function RadarChart({ axes, values }) {
   )
 }
 
-function ArchiveCard({ item, tone }) {
+export function ArchiveCard({ item, tone }) {
   const color = COLORS[tone]
   return (
     <div className={styles.archiveCard} style={{
@@ -379,15 +383,38 @@ function ArchiveContent() {
   )
 }
 
+// ── Landing ────────────────────────────────────────────────────────────────────
+function LandingCard({ nodeId, onLand }) {
+  const body = BODY_MAP[nodeId]
+  if (!body || !onLand) return null
+  const count = STATIONS[nodeId]?.length ?? 0
+  return (
+    <div className={styles.landCard}>
+      <div className={styles.landPlanet} aria-hidden="true" data-type={body.type} />
+      <div className={styles.landInfo}>
+        <div className={styles.landKicker}>Landing available</div>
+        <div className={styles.landName}>{body.name}</div>
+        <div className={styles.landMeta}>{TYPES[body.type].label} · {count} beacon{count === 1 ? '' : 's'} to explore</div>
+      </div>
+      <button className={styles.landBtn} onClick={() => onLand(nodeId)}>
+        Land <span aria-hidden="true">↓</span>
+      </button>
+    </div>
+  )
+}
+
 // ── Panel shell ────────────────────────────────────────────────────────────────
+const kicker = (id, section) =>
+  id === STAR.id ? `STAR · ${STAR.name}` : `${BODY_MAP[id].name} · ${section}`
+
 const PANEL_META = {
-  core:       { kicker: 'NODE · CORE.SYS',   title: PROFILE.name           },
-  about:      { kicker: 'NODE · ABOUT.ME',   title: 'Who I Am'             },
-  projects:   { kicker: 'NODE · PROJECTS',   title: 'Active Services'      },
-  experience: { kicker: 'NODE · EXPERIENCE', title: 'Execution Trace'      },
-  skills:     { kicker: 'NODE · SKILLS',     title: 'Resource Allocation'  },
-  contact:    { kicker: 'NODE · CONTACT',    title: 'Open Channels'        },
-  archive:    { kicker: 'NODE · ARCHIVE',    title: 'Research & Hackathons' },
+  core:       { kicker: kicker('core', 'CORE.SYS'),         title: PROFILE.name           },
+  about:      { kicker: kicker('about', 'ABOUT.ME'),        title: 'Who I Am'             },
+  projects:   { kicker: kicker('projects', 'PROJECTS'),     title: 'Active Services'      },
+  experience: { kicker: kicker('experience', 'EXPERIENCE'), title: 'Execution Trace'      },
+  skills:     { kicker: kicker('skills', 'SKILLS'),         title: 'Resource Allocation'  },
+  contact:    { kicker: kicker('contact', 'CONTACT'),       title: 'Open Channels'        },
+  archive:    { kicker: kicker('archive', 'ARCHIVE'),       title: 'Research & Hackathons' },
 }
 
 const CONTENT_MAP = {
@@ -402,7 +429,7 @@ const CONTENT_MAP = {
 
 const ORDER = NODES.map(n => n.id)
 
-export function Panel({ nodeId, onClose, onNav, notice }) {
+export function Panel({ nodeId, onClose, onNav, onLand, notice }) {
   const meta = PANEL_META[nodeId]
   const Content = CONTENT_MAP[nodeId]
   if (!meta || !Content) return null
@@ -425,6 +452,7 @@ export function Panel({ nodeId, onClose, onNav, notice }) {
       {/* keyed so each section starts scrolled to the top and replays its entry animations */}
       <div key={nodeId} className={styles.panelBody}>
         {notice && <p className={styles.notice}>{notice}</p>}
+        <LandingCard nodeId={nodeId} onLand={onLand} />
         <Content onNav={onNav} />
       </div>
       <div className={styles.panelFooter}>

@@ -1,0 +1,188 @@
+/* ── target markers ──────────────────────────────────────────────────────── */
+.markers {
+  position: fixed;
+  inset: 0;
+  z-index: 15;
+  pointer-events: none;
+  overflow: hidden;
+}
+.marker {
+  --nc: var(--sig);
+  --s: 24px;
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  will-change: transform;
+  pointer-events: none;
+}
+.bracket {
+  position: absolute;
+  left: calc(var(--s) / -2);
+  top: calc(var(--s) / -2);
+  width: var(--s);
+  height: var(--s);
+  pointer-events: auto;
+  cursor: pointer;
+  /* four corner brackets drawn with gradients */
+  background:
+    linear-gradient(var(--nc), var(--nc)) top left / 8px 1px,
+    linear-gradient(var(--nc), var(--nc)) top left / 1px 8px,
+    linear-gradient(var(--nc), var(--nc)) top right / 8px 1px,
+    linear-gradient(var(--nc), var(--nc)) top right / 1px 8px,
+    linear-gradient(var(--nc), var(--nc)) bottom left / 8px 1px,
+    linear-gradient(var(--nc), var(--nc)) bottom left / 1px 8px,
+    linear-gradient(var(--nc), var(--nc)) bottom right / 8px 1px,
+    linear-gradient(var(--nc), var(--nc)) bottom right / 1px 8px;
+  background-repeat: no-repeat;
+  opacity: .45;
+  transition: opacity .2s, transform .2s;
+}
+.label {
+  position: absolute;
+  left: calc(var(--s) / 2 + 8px);
+  top: calc(var(--s) / -2 - 2px);
+  display: flex;
+  flex-direction: column;
+  white-space: nowrap;
+  text-shadow: 0 1px 6px rgba(0,0,0,.9);
+  opacity: .72;
+  transition: opacity .2s;
+}
+.name {
+  font-family: 'Space Grotesk', sans-serif;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: .14em;
+  color: var(--txt);
+}
+.sub {
+  font-size: 9.5px;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  color: var(--nc);
+}
+.marker:global(.is-hover) .bracket,
+.marker:global(.is-current) .bracket { opacity: 1; }
+.marker:global(.is-hover) .bracket { transform: scale(1.12); }
+.marker:global(.is-hover) .label,
+.marker:global(.is-current) .label { opacity: 1; }
+/* once a world fills the view, the bracket would only get in the way */
+.marker:global(.is-near) .bracket { opacity: 0; }
+.marker:global(.is-near) .label { opacity: 0; }
+
+/* ── lens flare ──────────────────────────────────────────────────────────── */
+.flare {
+  position: fixed;
+  inset: 0;
+  z-index: 12;
+  pointer-events: none;
+  mix-blend-mode: screen;
+  opacity: 0;
+  overflow: hidden;
+}
+.flare span {
+  position: absolute;
+  left: 0;
+  top: 0;
+  border-radius: 50%;
+  will-change: transform;
+}
+.glare {
+  width: 520px; height: 520px;
+  background: radial-gradient(circle, rgba(255,236,200,.55), rgba(255,180,90,.12) 28%, transparent 62%);
+}
+.streak {
+  width: 1100px; height: 6px;
+  border-radius: 0 !important;
+  background: linear-gradient(90deg, transparent, rgba(160,200,255,.35) 35%, rgba(255,255,255,.7) 50%, rgba(160,200,255,.35) 65%, transparent);
+  filter: blur(1px);
+}
+.ring {
+  width: 160px; height: 160px;
+  background: radial-gradient(circle, transparent 58%, rgba(120,200,255,.16) 66%, transparent 72%);
+}
+.hex, .hexBig {
+  border-radius: 0 !important;
+  clip-path: polygon(25% 5%, 75% 5%, 100% 50%, 75% 95%, 25% 95%, 0 50%);
+}
+.hex { width: 70px; height: 70px; background: rgba(140,255,200,.12); }
+.hexBig { width: 130px; height: 130px; background: rgba(184,156,255,.09); }
+.dot { width: 22px; height: 22px; background: radial-gradient(circle, rgba(255,210,150,.35), transparent 70%); }
+.halo {
+  width: 280px; height: 280px;
+  background: radial-gradient(circle, transparent 60%, rgba(255,150,80,.1) 68%, rgba(120,160,255,.08) 74%, transparent 80%);
+}
+
+/* small screens: the big glare would wash out the whole view */
+@media (max-width: 720px) {
+  .glare { width: 260px; height: 260px; }
+  .streak { width: 520px; }
+}
+
+/* ── fade between space and a surface ────────────────────────────────────── */
+.fade {
+  position: fixed;
+  inset: 0;
+  z-index: 46;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  display: grid;
+  place-items: center;
+}
+.caption {
+  text-align: center;
+  color: #fff;
+  text-shadow: 0 2px 18px rgba(0,0,0,.35);
+  animation: capIn .5s ease both;
+}
+@keyframes capIn { from { opacity: 0; transform: translateY(8px) } }
+.captionKicker { font-size: 11px; letter-spacing: .32em; text-transform: uppercase; opacity: .85; }
+.captionTitle {
+  font-family: 'Space Grotesk', sans-serif;
+  font-size: clamp(30px, 6vw, 56px);
+  font-weight: 600;
+  letter-spacing: .12em;
+  margin-top: 6px;
+}
+.captionBar {
+  width: 220px;
+  height: 2px;
+  margin: 18px auto 0;
+  background: rgba(255,255,255,.25);
+  overflow: hidden;
+}
+.captionBar span {
+  display: block;
+  height: 100%;
+  background: #fff;
+  animation: load 2.4s ease-in-out both;
+}
+@keyframes load { from { width: 0 } to { width: 100% } }
+
+/* ── touch joystick ──────────────────────────────────────────────────────── */
+.joystick {
+  position: fixed;
+  z-index: 36;
+  left: 22px;
+  bottom: calc(var(--con-h, 36px) + 22px);
+  width: 112px;
+  height: 112px;
+  border-radius: 50%;
+  border: 1px solid rgba(255,255,255,.25);
+  background: radial-gradient(circle, rgba(124,255,178,.08), rgba(3,5,9,.45) 70%);
+  backdrop-filter: blur(6px);
+  display: grid;
+  place-items: center;
+  touch-action: none;
+}
+.knob {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: rgba(124,255,178,.28);
+  border: 1px solid rgba(124,255,178,.7);
+  box-shadow: 0 0 16px rgba(124,255,178,.35);
+}

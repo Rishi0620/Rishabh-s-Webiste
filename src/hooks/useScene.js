@@ -1,24 +1,45 @@
 import { useEffect, useRef, useCallback } from 'react'
 import * as THREE from 'three'
-import { NODES, EDGES, NODE_MAP, NEON_COLORS } from '../data/graph'
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js'
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js'
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js'
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
+import { STAR, BODY_MAP, TYPES } from '../data/system'
+import { STATIONS } from '../data/stations'
+import { NEON_COLORS } from '../data/graph'
+import { bakeNebula, createStarGeometry } from '../engine/sky'
+import { buildSystem } from '../engine/system'
+import { buildSurface, EYE_HEIGHT, tangentFrame } from '../engine/surface'
 
-const LABEL_FONT = "bold 52px 'JetBrains Mono', monospace"
-const LABEL_W = 512
-const LABEL_H = 128
+// ── The engine ────────────────────────────────────────────────────────────────
+// Two worlds share one renderer: the star system, where you fly between bodies, and a planet's
+// surface, where you walk. Modes: 'space' → 'descent' → 'surface' → 'ascent' → 'space'.
+
 const MAX_PITCH = Math.PI / 2 - 0.08
-const FLY_SPEED = 22
-// arrival distance from a node's centre: STANDOFF_PER_R × radius + STANDOFF_BASE, so nodes arrive at a similar size
-const STANDOFF_PER_R = 5
-const STANDOFF_BASE = 3
-// idle sway on the splash screen, in radians
-const IDLE_YAW = 0.2
-const IDLE_PITCH = 0.06
+const FLY_SPEED = 46
+const FREE_SPEED = 22
+const BOOST = 3
+const WALK_SPEED = 6.5
+const RUN_SPEED = 13
+const AUTO_SPEED = 16
+const JUMP_SPEED = 7.5
+const STATION_REACH = 9
+const PYLON_RADIUS = 1.3
+const START_POS = new THREE.Vector3(-30, 34, 132)
+const START_LOOK = new THREE.Vector3(18, -6, 0)
+const IDLE_YAW = 0.12
+const IDLE_PITCH = 0.04
+const UP = new THREE.Vector3(0, 1, 0)
+const X_AXIS = new THREE.Vector3(1, 0, 0)
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v))
-
-function easeInOutCubic(t) {
-  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2
+const smooth = (a, b, x) => {
+  const t = clamp((x - a) / (b - a), 0, 1)
+  return t * t * (3 - 2 * t)
 }
+const easeInOut = t => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2)
+const easeIn = t => t * t * t
+const easeOut = t => 1 - Math.pow(1 - t, 3)
 
 function shortestAngle(from, to) {
   let d = (to - from) % (Math.PI * 2)
@@ -27,137 +48,458 @@ function shortestAngle(from, to) {
   return d
 }
 
-function drawLabel(canvas, text, hexColor) {
-  const ctx = canvas.getContext('2d')
-  ctx.globalAlpha = 1
-  ctx.clearRect(0, 0, LABEL_W, LABEL_H)
-  ctx.font = LABEL_FONT
-  ctx.textAlign = 'center'
-  ctx.textBaseline = 'middle'
-  ctx.shadowColor = hexColor
-  ctx.shadowBlur = 28
-  ctx.fillStyle = hexColor
-  ctx.fillText(text, LABEL_W / 2, LABEL_H / 2)
-  ctx.shadowBlur = 8
-  ctx.fillStyle = '#ffffff'
-  ctx.globalAlpha = 0.85
-  ctx.fillText(text, LABEL_W / 2, LABEL_H / 2)
+// yaw/pitch (Euler YXZ) that point a camera at `to`
+function lookAngles(from, to) {
+  const d = to.clone().sub(from).normalize()
+  return { yaw: Math.atan2(-d.x, -d.z), pitch: Math.asin(clamp(d.y, -1, 1)) }
 }
 
-// soft round sprite for the data packets travelling along the edges
-function dotTexture() {
-  const c = document.createElement('canvas')
-  c.width = c.height = 64
-  const ctx = c.getContext('2d')
-  const g = ctx.createRadialGradient(32, 32, 0, 32, 32, 32)
-  g.addColorStop(0, 'rgba(255,255,255,1)')
-  g.addColorStop(0.25, 'rgba(255,255,255,.75)')
-  g.addColorStop(1, 'rgba(255,255,255,0)')
-  ctx.fillStyle = g
-  ctx.fillRect(0, 0, 64, 64)
-  return new THREE.CanvasTexture(c)
+function quadBezier(a, c, b, t, out) {
+  const u = 1 - t
+  return out.set(
+    u * u * a.x + 2 * u * t * c.x + t * t * b.x,
+    u * u * a.y + 2 * u * t * c.y + t * t * b.y,
+    u * u * a.z + 2 * u * t * c.z + t * t * b.z
+  )
+}
+
+// where to park the camera to look at a world: on its day side, three-quarters lit
+function orbitView(target, cameraPos) {
+  const sunward = target.clone().negate().normalize()
+  const side = new THREE.Vector3().crossVectors(sunward, UP).normalize()
+  if (cameraPos && side.dot(cameraPos.clone().sub(target)) < 0) side.negate()
+  return sunward.multiplyScalar(0.6).addScaledVector(side, 0.8).addScaledVector(UP, 0.24).normalize()
 }
 
 function createState() {
+  const start = lookAngles(START_POS, START_LOOK)
   return {
     renderer: null,
-    scene: null,
+    composer: null,
+    renderPass: null,
+    bloom: null,
     camera: null,
     clock: null,
-    raycaster: null,
-    pointer: new THREE.Vector2(0, 0),
-    nodeMeshes: {},
-    nodeGlows: {},
-    nodeRings: {},
-    nodeShells: {},
-    edgeMeshes: [],
-    packets: null,
-    orbitRings: {},
-    // orientation = base (set by flights and by looking around) + bias (set by layout)
-    baseYaw: 0,
-    basePitch: 0,
+    raycaster: new THREE.Raycaster(),
+    nebula: null,
+    starGeometry: null,
+    system: null,
+    surface: null,
+    quality: 'high',
+    pixelRatio: 1,
+    mode: 'space',
+    planet: null,
+    currentNode: 'core',
+    // space camera: orientation = base (flights, looking) + bias (layout) + idle sway (splash)
+    baseYaw: start.yaw,
+    basePitch: start.pitch,
     biasYaw: 0,
     biasPitch: 0,
     biasYawTarget: 0,
     biasPitchTarget: 0,
-    // free look + movement; off while the overlay or a panel has the visitor's attention
-    lookEnabled: false,
-    // splash screen: the view sways gently until the visitor enters
     idle: true,
     idleAmp: 1,
-    keys: { w: false, a: false, s: false, d: false, q: false, e: false },
+    lookEnabled: false,
+    keys: { w: false, a: false, s: false, d: false, q: false, e: false, jump: false, run: false },
+    axis: { x: 0, y: 0 },
     fly: null,
-    currentNode: 'core',
-    hoveredNode: null,
+    hovered: null,
+    // walking on a surface
+    walk: {
+      n: new THREE.Vector3(0, 1, 0),
+      fwd: new THREE.Vector3(0, 0, -1),
+      pitch: 0,
+      alt: 0,
+      vy: 0,
+      grounded: true,
+      ground: 0,
+      bob: 0,
+      auto: null,
+      speed: 0,
+    },
+    active: -1,
+    trans: null,
+    fade: 0,
+    fadeColor: '#000',
+    frame: 0,
     rafId: null,
   }
 }
 
-// ── main hook ─────────────────────────────────────────────────────────────────
-export function useScene({ canvasRef, onArrive, onHover, onFlyChange, onInitError }) {
+export function useScene({ canvasRef, fadeRef, markersRef, flareRef, onArrive, onHover, onFlyChange, onInitError, onModeChange, onStationChange }) {
   const stateRef = useRef(null)
   if (!stateRef.current) stateRef.current = createState()
 
   const cbRef = useRef({})
-  cbRef.current = { onArrive, onHover, onFlyChange, onInitError }
+  cbRef.current = { onArrive, onHover, onFlyChange, onInitError, onModeChange, onStationChange }
+  const domRef = useRef({})
+  domRef.current = { fadeRef, markersRef, flareRef }
 
-  // ── init ────────────────────────────────────────────────────────────────────
+  // ── per-frame helpers ─────────────────────────────────────────────────────
+  // Plain functions over the state; they read callbacks through cbRef, so they never go stale.
+
+  const setActive = (s, index) => {
+    if (s.active === index) return
+    s.active = index
+    cbRef.current.onStationChange?.(index)
+  }
+
+  const setHovered = (s, id) => {
+    if (s.hovered === id) return
+    s.hovered = id
+    cbRef.current.onHover?.(id)
+  }
+
+  const hoverStation = (s) =>
+    typeof s.hovered === 'string' && s.hovered.startsWith('station:') ? Number(s.hovered.slice(8)) : -1
+
+  const startFlight = (s, id) => {
+    const cam = s.camera
+    const target = s.system.positionOf(id)
+    const radius = s.system.radiusOf(id)
+    const isStar = id === STAR.id
+    let dir
+    if (isStar) {
+      dir = cam.position.clone().sub(target).setY(0)
+      if (dir.lengthSq() < 1e-6) dir.set(0, 0, 1)
+      dir.normalize()
+      dir.y = 0.32
+      dir.normalize()
+    } else {
+      dir = orbitView(target, cam.position)
+    }
+    const portrait = clamp(1 / cam.aspect, 1, 1.8)
+    const dist = radius * (isStar ? 6.2 : 4.3) * portrait
+    const to = target.clone().addScaledVector(dir, dist)
+    const from = cam.position.clone()
+    const span = from.distanceTo(to)
+    const ctrl = from.clone().lerp(to, 0.5).addScaledVector(UP, span * 0.18)
+    // swing wide of the star rather than through it
+    const closest = new THREE.Line3(from, to).closestPointToPoint(new THREE.Vector3(), true, new THREE.Vector3())
+    if (!isStar && closest.length() < STAR.radius * 3) ctrl.addScaledVector(UP, STAR.radius * 5)
+    s.fly = {
+      node: id,
+      target,
+      from,
+      ctrl,
+      to,
+      fromYaw: s.baseYaw,
+      fromPitch: s.basePitch,
+      t: 0,
+      dur: clamp(span / FLY_SPEED, 1.3, 4.2),
+    }
+  }
+
+  const updateSpace = (s, elapsed, dt, t, camEuler, moveDir) => {
+    const cam = s.camera
+    const cb = cbRef.current
+    const bk = Math.min(1, dt * 3)
+    s.biasYaw += (s.biasYawTarget - s.biasYaw) * bk
+    s.biasPitch += (s.biasPitchTarget - s.biasPitch) * bk
+
+    if (s.fly && s.mode === 'space') {
+      const f = s.fly
+      f.t = Math.min(1, f.t + elapsed / f.dur)
+      quadBezier(f.from, f.ctrl, f.to, easeInOut(f.t), cam.position)
+      if (f.target) {
+        // track the destination the whole way in
+        const look = lookAngles(cam.position, f.target)
+        const k = easeOut(Math.min(1, f.t * 2.2))
+        s.baseYaw = f.fromYaw + shortestAngle(f.fromYaw, look.yaw) * k
+        s.basePitch = f.fromPitch + (look.pitch - f.fromPitch) * k
+      }
+      if (f.t >= 1) {
+        s.fly = null
+        cb.onFlyChange?.(false)
+        if (f.node) cb.onArrive?.(f.node)
+      }
+    }
+
+    s.idleAmp += ((s.idle ? 1 : 0) - s.idleAmp) * Math.min(1, dt * 0.8)
+    if (!s.trans) {
+      camEuler.set(
+        clamp(s.basePitch + s.biasPitch + Math.sin(t * 0.08) * IDLE_PITCH * s.idleAmp, -MAX_PITCH, MAX_PITCH),
+        s.baseYaw + s.biasYaw + Math.sin(t * 0.11) * IDLE_YAW * s.idleAmp,
+        0,
+        'YXZ'
+      )
+      cam.quaternion.setFromEuler(camEuler)
+    }
+
+    if (!s.fly && !s.trans && s.lookEnabled) {
+      moveDir.set(
+        (s.keys.d ? 1 : 0) - (s.keys.a ? 1 : 0) + s.axis.x,
+        (s.keys.e ? 1 : 0) - (s.keys.q ? 1 : 0),
+        (s.keys.s ? 1 : 0) - (s.keys.w ? 1 : 0) - s.axis.y
+      )
+      if (moveDir.lengthSq() > 0.0025) {
+        const speed = FREE_SPEED * (s.keys.run ? BOOST : 1)
+        moveDir.clampLength(0, 1).applyQuaternion(cam.quaternion).multiplyScalar(speed * dt)
+        cam.position.add(moveDir)
+      }
+    }
+    cam.updateMatrixWorld()
+
+    if (s.mode !== 'space') return
+    if (s.lookEnabled) {
+      s.raycaster.setFromCamera({ x: 0, y: 0 }, cam)
+      const hit = s.raycaster.intersectObjects(s.system.pickables)[0]
+      setHovered(s, hit ? hit.object.userData.nodeId : null)
+    } else {
+      setHovered(s, null)
+    }
+  }
+
+  const updateWalker = (s, dt) => {
+    const w = s.walk
+    const surf = s.surface
+    const R = surf.R
+    const walking = s.mode === 'surface'
+
+    if (walking) {
+      let ix = (s.keys.d ? 1 : 0) - (s.keys.a ? 1 : 0) + s.axis.x
+      let iy = (s.keys.w ? 1 : 0) - (s.keys.s ? 1 : 0) + s.axis.y
+      const mag = Math.hypot(ix, iy)
+      if (mag > 1) { ix /= mag; iy /= mag }
+      if (mag > 0.08) w.auto = null
+      const right = new THREE.Vector3().crossVectors(w.fwd, w.n).normalize()
+      const speed = s.keys.run ? RUN_SPEED : WALK_SPEED
+      const move = w.fwd.clone().multiplyScalar(iy * speed * dt).addScaledVector(right, ix * speed * dt)
+
+      if (w.auto !== null) {
+        const target = surf.stations[w.auto].n
+        const tangent = target.clone().addScaledVector(w.n, -target.dot(w.n))
+        const dist = R * Math.acos(clamp(w.n.dot(target), -1, 1))
+        if (dist < STATION_REACH - 2.2 || tangent.lengthSq() < 1e-10) {
+          w.auto = null
+        } else {
+          tangent.normalize()
+          move.copy(tangent).multiplyScalar(Math.min(AUTO_SPEED * dt, dist - (STATION_REACH - 2.4)))
+          w.fwd.lerp(tangent, Math.min(1, dt * 4)).normalize()
+          // tilt up a little to take in the hologram as you arrive
+          w.pitch += (0.2 - w.pitch) * Math.min(1, dt * 2)
+        }
+      }
+
+      w.speed = move.length() / Math.max(dt, 1e-4)
+      w.n.addScaledVector(move, 1 / R).normalize()
+
+      // keep out of the beacon pylons
+      const minCos = Math.cos(PYLON_RADIUS / R)
+      for (const st of surf.stations) {
+        const d = w.n.dot(st.n)
+        if (d > minCos) {
+          const away = w.n.clone().addScaledVector(st.n, -d)
+          if (away.lengthSq() < 1e-12) away.copy(w.fwd).negate()
+          away.normalize()
+          w.n.copy(st.n).multiplyScalar(minCos).addScaledVector(away, Math.sin(PYLON_RADIUS / R)).normalize()
+        }
+      }
+
+      if (s.keys.jump && w.grounded) {
+        w.vy = JUMP_SPEED
+        w.grounded = false
+      }
+      w.vy -= surf.gravity * dt
+      w.alt += w.vy * dt
+      if (w.alt <= 0) {
+        w.alt = 0
+        w.vy = 0
+        w.grounded = true
+      }
+      if (w.grounded && w.speed > 0.5) w.bob += w.speed * dt * 1.6
+    } else {
+      w.speed = 0
+    }
+
+    w.fwd.addScaledVector(w.n, -w.fwd.dot(w.n)).normalize()
+    const g = surf.groundAt(w.n)
+    w.ground += (g - w.ground) * Math.min(1, dt * 14)
+    const bob = w.grounded ? Math.sin(w.bob * 2) * 0.05 * Math.min(1, w.speed / WALK_SPEED) : 0
+    s.camera.position.copy(w.n).multiplyScalar(R + w.ground + w.alt + EYE_HEIGHT + bob)
+
+    const right = new THREE.Vector3().crossVectors(w.fwd, w.n).normalize()
+    const back = w.fwd.clone().negate()
+    const basis = new THREE.Matrix4().makeBasis(right, w.n, back)
+    s.camera.quaternion.setFromRotationMatrix(basis).multiply(new THREE.Quaternion().setFromAxisAngle(X_AXIS, w.pitch))
+    s.camera.updateMatrixWorld()
+
+    if (!walking) return
+
+    // the nearest beacon within reach is the one being read
+    let best = -1
+    let bestD = STATION_REACH
+    surf.stations.forEach((st, i) => {
+      const d = R * Math.acos(clamp(w.n.dot(st.n), -1, 1))
+      if (d < bestD) { bestD = d; best = i }
+    })
+    setActive(s, best)
+
+    if (s.lookEnabled) {
+      s.raycaster.setFromCamera({ x: 0, y: 0 }, s.camera)
+      s.raycaster.far = 140
+      const hit = s.raycaster.intersectObjects(surf.pickables)[0]
+      s.raycaster.far = Infinity
+      setHovered(s, hit ? `station:${hit.object.userData.stationIndex}` : null)
+    } else {
+      setHovered(s, null)
+    }
+  }
+
+  const enterSurface = (s) => {
+    const id = s.planet
+    s.surface = buildSurface({
+      renderer: s.renderer,
+      body: BODY_MAP[id],
+      stations: STATIONS[id] || [],
+      accent: NEON_COLORS[id],
+      nebula: s.nebula,
+      starGeometry: s.starGeometry,
+      pixelRatio: s.pixelRatio,
+      quality: s.quality,
+    })
+    const surf = s.surface
+    s.renderPass.scene = surf.scene
+    const w = s.walk
+    w.n.copy(surf.spawn)
+    const toFirst = surf.firstBeacon.clone().addScaledVector(w.n, -surf.firstBeacon.dot(w.n))
+    w.fwd.copy(toFirst.lengthSq() > 1e-10 ? toFirst.normalize() : tangentFrame(w.n).north)
+    w.pitch = -0.7
+    w.alt = 90
+    w.vy = 0
+    w.grounded = false
+    w.ground = surf.groundAt(w.n)
+    w.auto = null
+    // on the ground only the sun, beacons and lava should glow, not the bright sky
+    s.bloom.strength = 0.55
+    s.bloom.threshold = 1.25
+  }
+
+  const leaveSurface = (s) => {
+    s.surface?.dispose()
+    s.surface = null
+    s.renderPass.scene = s.system.scene
+    s.bloom.strength = 0.7
+    s.bloom.threshold = 0.9
+    const target = s.system.positionOf(s.planet)
+    const radius = s.system.radiusOf(s.planet)
+    return { target, radius, dir: orbitView(target, null) }
+  }
+
+  const updateTransition = (s, elapsed) => {
+    const tr = s.trans
+    const cam = s.camera
+    tr.t = Math.min(1, tr.t + elapsed / tr.dur)
+    const w = s.walk
+
+    if (tr.kind === 'descent' && tr.space) {
+      // dive towards the day side until the atmosphere swallows the view
+      cam.position.lerpVectors(tr.from, tr.to, easeIn(tr.t))
+      const look = lookAngles(cam.position, tr.target)
+      const k = easeOut(Math.min(1, tr.t * 2.5))
+      cam.quaternion.setFromEuler(new THREE.Euler(
+        s.basePitch + (look.pitch - s.basePitch) * k,
+        s.baseYaw + shortestAngle(s.baseYaw, look.yaw) * k,
+        0, 'YXZ'))
+      cam.updateMatrixWorld()
+      s.fade = smooth(0.45, 1, tr.t)
+      if (tr.t >= 1) {
+        enterSurface(s)
+        s.trans = { kind: 'descent', space: false, t: 0, dur: 3 }
+        s.fade = 1
+      }
+    } else if (tr.kind === 'descent') {
+      // drop out of the sky onto the landing pad
+      w.alt = 90 * (1 - easeOut(tr.t))
+      w.pitch = -0.7 + 0.64 * easeInOut(tr.t)
+      s.fade = 1 - smooth(0, 0.35, tr.t)
+      if (tr.t >= 1) {
+        w.alt = 0
+        w.grounded = true
+        s.trans = null
+        s.fade = 0
+        s.mode = 'surface'
+        cbRef.current.onModeChange?.('surface', s.planet)
+      }
+    } else if (tr.kind === 'ascent' && !tr.space) {
+      w.alt = tr.startAlt + easeIn(tr.t) * 80
+      w.pitch = tr.startPitch + (0.5 - tr.startPitch) * easeInOut(tr.t)
+      s.fade = smooth(0.4, 1, tr.t)
+      if (tr.t >= 1) {
+        const { target, radius, dir } = leaveSurface(s)
+        s.trans = { kind: 'ascent', space: true, t: 0, dur: 1.6, then: tr.then, target, near: radius * 1.6, far: radius * 4.3, dir }
+        s.fade = 1
+      }
+    } else if (tr.kind === 'ascent') {
+      // climb away from the world back into orbit
+      cam.position.copy(tr.target).addScaledVector(tr.dir, tr.near + (tr.far - tr.near) * easeOut(tr.t))
+      const look = lookAngles(cam.position, tr.target)
+      s.baseYaw = look.yaw
+      s.basePitch = look.pitch
+      cam.quaternion.setFromEuler(new THREE.Euler(look.pitch, look.yaw, 0, 'YXZ'))
+      cam.updateMatrixWorld()
+      s.fade = 1 - smooth(0, 0.55, tr.t)
+      if (tr.t >= 1) {
+        s.trans = null
+        s.fade = 0
+        s.mode = 'space'
+        const left = s.planet
+        s.planet = null
+        cbRef.current.onModeChange?.('space', left)
+        if (tr.then) {
+          s.currentNode = tr.then
+          startFlight(s, tr.then)
+          s.system.highlightOrbit(tr.then)
+          cbRef.current.onFlyChange?.(true)
+        }
+      }
+    }
+  }
+
+  // ── init ──────────────────────────────────────────────────────────────────
   useEffect(() => {
     const s = stateRef.current
     const canvas = canvasRef.current
     if (!canvas) return
 
     try {
-      s.renderer = new THREE.WebGLRenderer({ canvas, antialias: true })
+      s.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' })
     } catch (err) {
       s.renderer = null
       cbRef.current.onInitError?.(err)
       return
     }
-    let disposed = false
 
-    s.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
-    s.renderer.setSize(window.innerWidth, window.innerHeight)
-    s.renderer.toneMapping = THREE.ACESFilmicToneMapping
-    s.renderer.toneMappingExposure = 1.1
+    s.quality = window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 760 ? 'low' : 'high'
+    s.pixelRatio = Math.min(window.devicePixelRatio, s.quality === 'low' ? 1.5 : 1.75)
+    const r = s.renderer
+    r.setPixelRatio(s.pixelRatio)
+    r.setSize(window.innerWidth, window.innerHeight)
+    r.toneMapping = THREE.ACESFilmicToneMapping
+    r.toneMappingExposure = 1.05
+    r.shadowMap.enabled = true
+    r.shadowMap.type = THREE.PCFSoftShadowMap
 
-    s.scene = new THREE.Scene()
-    s.scene.background = new THREE.Color(0x030509)
-    s.scene.fog = new THREE.FogExp2(0x030509, 0.012)
-
-    s.camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.1, 400)
-    s.camera.position.set(0, 0, 22)
-
+    s.camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.1, 5000)
+    s.camera.position.copy(START_POS)
     s.clock = new THREE.Clock()
-    s.raycaster = new THREE.Raycaster()
 
-    s.nodeMeshes = {}
-    s.nodeGlows = {}
-    s.nodeRings = {}
-    s.nodeShells = {}
-    s.edgeMeshes = []
-    s.orbitRings = {}
+    s.nebula = bakeNebula(r, s.quality === 'low' ? 512 : 1024)
+    s.starGeometry = createStarGeometry(s.quality === 'low' ? 5000 : 9000)
+    s.system = buildSystem({ nebula: s.nebula, starGeometry: s.starGeometry, pixelRatio: s.pixelRatio, quality: s.quality })
 
-    buildStars(s)
-    buildNodes(s)
-    buildEdges(s)
-    buildPackets(s)
-    buildOrbitRings(s)
-    updateEdgeColors(s)
-
-    // Labels are drawn before the web font is guaranteed to exist; redraw once it loads.
-    document.fonts?.load(LABEL_FONT).then(() => {
-      if (disposed) return
-      Object.entries(s.orbitRings).forEach(([id, ring]) => {
-        drawLabel(ring.canvas, NODE_MAP[id].label, NEON_COLORS[id])
-        ring.sprite.material.map.needsUpdate = true
-      })
-    }).catch(() => {})
+    s.composer = new EffectComposer(r)
+    s.renderPass = new RenderPass(s.system.scene, s.camera)
+    s.bloom = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.7, 0.5, 0.9)
+    s.composer.addPass(s.renderPass)
+    s.composer.addPass(s.bloom)
+    s.composer.addPass(new OutputPass())
 
     const onResize = () => {
       s.camera.aspect = window.innerWidth / window.innerHeight
       s.camera.updateProjectionMatrix()
-      s.renderer.setSize(window.innerWidth, window.innerHeight)
+      r.setSize(window.innerWidth, window.innerHeight)
+      s.composer.setSize(window.innerWidth, window.innerHeight)
     }
     window.addEventListener('resize', onResize)
 
@@ -166,172 +508,90 @@ export function useScene({ canvasRef, onArrive, onHover, onFlyChange, onInitErro
 
     function animate() {
       s.rafId = requestAnimationFrame(animate)
-      // flights run on real time; free movement is clamped so a stalled frame can't teleport the camera
       const elapsed = s.clock.getDelta()
       const dt = Math.min(elapsed, 0.1)
       const t = s.clock.elapsedTime
-      const cb = cbRef.current
+      s.frame++
 
-      const bk = Math.min(1, dt * 3)
-      s.biasYaw += (s.biasYawTarget - s.biasYaw) * bk
-      s.biasPitch += (s.biasPitchTarget - s.biasPitch) * bk
-
-      // flight
-      if (s.fly) {
-        const f = s.fly
-        f.t = Math.min(1, f.t + elapsed / f.dur)
-        s.camera.position.lerpVectors(f.fromPos, f.toPos, easeInOutCubic(f.t))
-        if (f.node) {
-          // turn towards the node early so it is in view for most of the trip
-          const r = easeInOutCubic(Math.min(1, f.t * 1.6))
-          s.baseYaw = f.fromYaw + f.dYaw * r
-          s.basePitch = f.fromPitch + (f.toPitch - f.fromPitch) * r
-        }
-        if (f.t >= 1) {
-          s.fly = null
-          cb.onFlyChange?.(false)
-          if (f.node) cb.onArrive?.(f.node)
-        }
+      const inSpace = s.mode === 'space' || Boolean(s.trans?.space)
+      if (inSpace) {
+        updateSpace(s, elapsed, dt, t, camEuler, moveDir)
+        s.system.update(t, dt, s.camera)
+      } else if (s.surface) {
+        updateWalker(s, dt)
+        s.surface.update(t, dt, s.camera, { activeIndex: s.active, hoverIndex: hoverStation(s) })
       }
+      // a phase change swaps the world; render it next frame, once it has been updated
+      const before = s.trans?.space
+      if (s.trans) updateTransition(s, Math.min(elapsed, 0.1))
+      if (s.trans && s.trans.space !== before) return
 
-      s.idleAmp += ((s.idle ? 1 : 0) - s.idleAmp) * Math.min(1, dt * 0.8)
-      const swayYaw = Math.sin(t * 0.13) * IDLE_YAW * s.idleAmp
-      const swayPitch = Math.sin(t * 0.09) * IDLE_PITCH * s.idleAmp
+      updateMarkers(s, domRef.current.markersRef?.current)
+      updateFlare(s, domRef.current.flareRef?.current, inSpace)
+      applyFade(s, domRef.current.fadeRef?.current)
 
-      camEuler.set(
-        clamp(s.basePitch + s.biasPitch + swayPitch, -MAX_PITCH, MAX_PITCH),
-        s.baseYaw + s.biasYaw + swayYaw,
-        0,
-        'YXZ'
-      )
-      s.camera.quaternion.setFromEuler(camEuler)
-
-      // WASD movement
-      if (!s.fly && s.lookEnabled) {
-        moveDir.set(
-          (s.keys.d ? 1 : 0) - (s.keys.a ? 1 : 0),
-          (s.keys.e ? 1 : 0) - (s.keys.q ? 1 : 0),
-          (s.keys.s ? 1 : 0) - (s.keys.w ? 1 : 0)
-        )
-        if (moveDir.lengthSq() > 0) {
-          moveDir.normalize().applyQuaternion(s.camera.quaternion).multiplyScalar(10 * dt)
-          s.camera.position.add(moveDir)
-        }
-      }
-      s.camera.updateMatrixWorld()
-
-      // hover detection (crosshair = screen centre)
-      if (s.lookEnabled) {
-        s.pointer.set(0, 0)
-        s.raycaster.setFromCamera(s.pointer, s.camera)
-        const hits = s.raycaster.intersectObjects(Object.values(s.nodeMeshes))
-        const hit = hits.length > 0 ? hits[0].object.userData.nodeId : null
-        if (hit !== s.hoveredNode) {
-          s.hoveredNode = hit
-          cb.onHover?.(hit)
-        }
-      } else if (s.hoveredNode) {
-        s.hoveredNode = null
-        cb.onHover?.(null)
-      }
-
-      // nodes float, pulse, and swell slightly under the crosshair
-      Object.entries(s.nodeMeshes).forEach(([id, mesh]) => {
-        const n = NODE_MAP[id]
-        const floatY = n.pos[1] + Math.sin(t * 0.7 + n.pos[0] * 0.5) * 0.35
-        mesh.position.y = floatY
-        s.nodeRings[id].position.y = floatY
-        const scale = mesh.scale.x + ((id === s.hoveredNode ? 1.12 : 1) - mesh.scale.x) * Math.min(1, dt * 10)
-        mesh.scale.setScalar(scale)
-
-        const hot = id === s.hoveredNode || id === s.currentNode
-        mesh.material.uniforms.time.value = t
-        mesh.material.uniforms.boost.value += ((hot ? 1.35 : 1) - mesh.material.uniforms.boost.value) * Math.min(1, dt * 6)
-
-        const shell = s.nodeShells[id]
-        shell.position.y = floatY
-        shell.rotation.y = t * 0.12 + n.pos[0]
-        shell.rotation.x = t * 0.05
-        shell.material.opacity = hot ? 0.38 : 0.2
-
-        const glow = s.nodeGlows[id]
-        glow.position.y = floatY
-        glow.quaternion.copy(s.camera.quaternion)
-        const pulse = 1.0 + Math.sin(t * 1.8 + n.pos[0]) * 0.18
-        glow.material.uniforms.intensity.value = (id === s.currentNode ? 1.5 : 0.8) * pulse
-      })
-
-      // orbit rings + label sprites
-      Object.entries(s.orbitRings).forEach(([id, ring]) => {
-        const n = NODE_MAP[id]
-        ring.angle += ring.speed * dt
-        const lx = Math.cos(ring.angle) * ring.orbitR
-        const ly = Math.sin(ring.angle) * ring.orbitR
-        const ry = ly * Math.cos(ring.tiltX)
-        const rz = ly * Math.sin(ring.tiltX)
-        const fx = lx * Math.cos(ring.tiltZ) - ry * Math.sin(ring.tiltZ)
-        const fy = lx * Math.sin(ring.tiltZ) + ry * Math.cos(ring.tiltZ)
-        const nodeY = s.nodeMeshes[id].position.y
-        ring.sprite.position.set(n.pos[0] + fx, nodeY + fy, n.pos[2] + rz)
-        // fade the label out as the camera closes in, so it never fills the screen
-        const near = clamp((ring.sprite.position.distanceTo(s.camera.position) - 8) / 10, 0, 1)
-        ring.sprite.material.opacity = (0.7 + Math.sin(t * 1.2 + n.pos[0]) * 0.2) * near
-        ring.ringMesh.position.y = nodeY
-        ring.ringMesh.material.opacity = 0.2 + Math.sin(t * 0.9 + n.pos[2]) * 0.1
-        ring.ringMesh.rotation.y = t * 0.08
-      })
-
-      updatePackets(s, t)
-
-      s.renderer.render(s.scene, s.camera)
+      s.composer.render()
     }
     animate()
 
     return () => {
-      disposed = true
       cancelAnimationFrame(s.rafId)
       window.removeEventListener('resize', onResize)
-      s.scene.traverse((obj) => {
-        obj.geometry?.dispose()
-        if (obj.material) {
-          obj.material.map?.dispose()
-          obj.material.dispose()
-        }
+      s.surface?.dispose()
+      s.surface = null
+      s.system.scene.traverse(obj => {
+        if (obj.geometry && obj.geometry !== s.starGeometry) obj.geometry.dispose()
+        if (obj.material) obj.material.dispose()
       })
-      s.renderer.dispose()
+      s.starGeometry.dispose()
+      s.nebula.dispose()
+      s.composer.dispose?.()
+      r.dispose()
       s.renderer = null
-      s.scene = null
       s.camera = null
+      s.system = null
       s.fly = null
+      s.trans = null
+      s.mode = 'space'
+      s.planet = null
     }
+    // the helpers above only touch refs, so the scene is built once per canvas
   }, [canvasRef])
 
-  // ── exposed controls ────────────────────────────────────────────────────────
+  // ── controls ──────────────────────────────────────────────────────────────
   const setLookEnabled = useCallback((enabled) => {
     const s = stateRef.current
     s.lookEnabled = enabled
     if (!enabled) Object.keys(s.keys).forEach((k) => { s.keys[k] = false })
   }, [])
 
-  const setIdle = useCallback((idle) => {
-    stateRef.current.idle = idle
+  const setIdle = useCallback((idle) => { stateRef.current.idle = idle }, [])
+
+  const setKey = useCallback((key, down) => { stateRef.current.keys[key] = down }, [])
+
+  // analogue movement from the touch joystick, -1 … 1 (y forward)
+  const setAxis = useCallback((x, y) => {
+    const a = stateRef.current.axis
+    a.x = x
+    a.y = y
   }, [])
 
-  const setKey = useCallback((key, down) => {
-    stateRef.current.keys[key] = down
-  }, [])
-
-  // relative look (captured mouse, touch drag): yaw is unbounded, so the view can turn all the way round
+  // relative look (captured mouse, touch drag): positive yaw turns left, positive pitch looks up
   const nudgeLook = useCallback((dYaw, dPitch) => {
     const s = stateRef.current
-    // a flight to a node steers the camera itself
-    if (!s.lookEnabled || s.fly?.node) return
-    const bias = s.biasPitchTarget
+    if (!s.lookEnabled) return
+    if (s.mode === 'surface') {
+      const w = s.walk
+      w.fwd.applyAxisAngle(w.n, dYaw)
+      w.pitch = clamp(w.pitch + dPitch, -1.45, 1.45)
+      return
+    }
+    if (s.mode !== 'space' || s.fly?.node) return
     s.baseYaw += dYaw
-    s.basePitch = clamp(s.basePitch + dPitch, -MAX_PITCH - bias, MAX_PITCH - bias)
+    s.basePitch = clamp(s.basePitch + dPitch, -MAX_PITCH - s.biasPitchTarget, MAX_PITCH - s.biasPitchTarget)
   }, [])
 
-  // keeps the focused node clear of whatever UI is covering part of the canvas
+  // keeps the focused body clear of whatever UI is covering part of the canvas
   const setViewBias = useCallback((yaw, pitch) => {
     const s = stateRef.current
     s.biasYawTarget = yaw
@@ -340,308 +600,212 @@ export function useScene({ canvasRef, onArrive, onHover, onFlyChange, onInitErro
 
   const getPosition = useCallback(() => stateRef.current.camera?.position ?? null, [])
 
+  const getTelemetry = useCallback(() => telemetry(stateRef.current), [])
+
   const flyToNode = useCallback((id) => {
     const s = stateRef.current
-    const n = NODE_MAP[id]
-    if (!n) return
     s.currentNode = id
-    if (!s.camera) {
+    if (!s.camera || !s.system) {
       cbRef.current.onArrive?.(id)
       return
     }
-    const nodePos = new THREE.Vector3(...n.pos)
-    const dir = s.camera.position.clone().sub(nodePos)
-    if (dir.lengthSq() < 1e-4) dir.set(0, 0, 1)
-    dir.normalize()
-    // stand far enough back that the node sits in the scene rather than filling it,
-    // and further still on portrait screens, where the horizontal field of view is narrow
-    const standoff = (n.r * STANDOFF_PER_R + STANDOFF_BASE) * clamp(1 / s.camera.aspect, 1, 1.9)
-    const toPos = nodePos.clone().addScaledVector(dir, standoff)
-
-    // end the flight facing the node
-    const toYaw = Math.atan2(dir.x, dir.z)
-    const toPitch = clamp(Math.asin(clamp(-dir.y, -1, 1)), -MAX_PITCH, MAX_PITCH)
-
-    s.fly = {
-      node: id,
-      fromPos: s.camera.position.clone(),
-      toPos,
-      fromYaw: s.baseYaw,
-      dYaw: shortestAngle(s.baseYaw, toYaw),
-      fromPitch: s.basePitch,
-      toPitch,
-      t: 0,
-      dur: Math.max(0.8, s.camera.position.distanceTo(toPos) / FLY_SPEED),
-    }
-    updateEdgeColors(s)
+    if (s.mode !== 'space') return
+    startFlight(s, id)
+    s.system.highlightOrbit(id)
     cbRef.current.onFlyChange?.(true)
   }, [])
 
-  // click / tap: fly to the node under the given point, or (unless nodesOnly) forward along that ray
+  // click / tap: in space, fly to the body under the point (or forward, unless nodesOnly);
+  // on a surface, walk to the beacon under it
   const pick = useCallback((ndcX = 0, ndcY = 0, nodesOnly = false) => {
     const s = stateRef.current
-    if (!s.camera) return
-    // a flight to a node always completes, so the panel and the scene can't disagree about where we are
-    if (s.fly?.node) return
-    s.pointer.set(ndcX, ndcY)
-    s.raycaster.setFromCamera(s.pointer, s.camera)
-    const hits = s.raycaster.intersectObjects(Object.values(s.nodeMeshes))
-    if (hits.length > 0) {
-      flyToNode(hits[0].object.userData.nodeId)
+    if (!s.camera || !s.system) return
+    s.raycaster.setFromCamera({ x: ndcX, y: ndcY }, s.camera)
+    if (s.mode === 'surface') {
+      const hit = s.raycaster.intersectObjects(s.surface.pickables)[0]
+      if (hit) s.walk.auto = hit.object.userData.stationIndex
+      return
+    }
+    if (s.mode !== 'space' || s.fly?.node) return
+    const hit = s.raycaster.intersectObjects(s.system.pickables)[0]
+    if (hit) {
+      flyToNode(hit.object.userData.nodeId)
       return
     }
     if (nodesOnly) return
-    const forward = 25
+    const forward = 30
+    const dir = s.raycaster.ray.direction.clone()
     s.fly = {
       node: null,
-      fromPos: s.camera.position.clone(),
-      toPos: s.camera.position.clone().addScaledVector(s.raycaster.ray.direction, forward),
+      from: s.camera.position.clone(),
+      ctrl: s.camera.position.clone().addScaledVector(dir, forward / 2),
+      to: s.camera.position.clone().addScaledVector(dir, forward),
       t: 0,
-      dur: Math.max(0.5, forward / FLY_SPEED),
+      dur: Math.max(0.6, forward / FLY_SPEED),
     }
     cbRef.current.onFlyChange?.(true)
   }, [flyToNode])
 
-  return { setLookEnabled, setIdle, setKey, nudgeLook, setViewBias, getPosition, flyToNode, pick }
+  const land = useCallback((id) => {
+    const s = stateRef.current
+    if (!s.system || s.mode !== 'space' || !BODY_MAP[id]) return false
+    if (s.fly) cbRef.current.onFlyChange?.(false)
+    s.fly = null
+    s.mode = 'descent'
+    s.planet = id
+    s.currentNode = id
+    const target = s.system.positionOf(id)
+    const radius = s.system.radiusOf(id)
+    // come in over the day side, from roughly where the camera already is
+    const sunward = target.clone().negate().normalize()
+    const approach = s.camera.position.clone().sub(target).normalize().add(sunward)
+    if (approach.lengthSq() < 1e-4) approach.copy(sunward)
+    const entry = target.clone().addScaledVector(approach.normalize(), radius * 1.04)
+    const sky = TYPES[BODY_MAP[id].type].sky
+    s.fadeColor = sky.density > 0 ? sky.horizon : '#000000'
+    s.trans = { kind: 'descent', space: true, t: 0, dur: 1.9, from: s.camera.position.clone(), to: entry, target }
+    setHovered(s, null)
+    cbRef.current.onModeChange?.('descent', id)
+    return true
+  }, [])
+
+  // leave the surface; `then` is a section to fly on to once back in orbit
+  const takeoff = useCallback((then = null) => {
+    const s = stateRef.current
+    if (s.mode !== 'surface') return false
+    s.mode = 'ascent'
+    s.walk.auto = null
+    s.trans = { kind: 'ascent', space: false, t: 0, dur: 1.6, then, startAlt: s.walk.alt, startPitch: s.walk.pitch }
+    setActive(s, -1)
+    setHovered(s, null)
+    cbRef.current.onModeChange?.('ascent', s.planet)
+    return true
+  }, [])
+
+  const travelTo = useCallback((index) => {
+    const s = stateRef.current
+    if (s.mode === 'surface' && s.surface?.stations[index]) s.walk.auto = index
+  }, [])
+
+  return { setLookEnabled, setIdle, setKey, setAxis, nudgeLook, setViewBias, getPosition, getTelemetry, flyToNode, pick, land, takeoff, travelTo }
 }
 
-// ── scene builders ─────────────────────────────────────────────────────────────
+// ── HUD helpers: written straight to the DOM every frame, no React state ─────
 
-function buildStars(s) {
-  const geo = new THREE.BufferGeometry()
-  const n = 3000
-  const pos = new Float32Array(n * 3)
-  const col = new Float32Array(n * 3)
-  for (let i = 0; i < n; i++) {
-    const r = 80 + Math.random() * 200
-    const theta = Math.random() * Math.PI * 2
-    const phi = Math.acos(2 * Math.random() - 1)
-    pos[i * 3]     = r * Math.sin(phi) * Math.cos(theta)
-    pos[i * 3 + 1] = r * Math.sin(phi) * Math.sin(theta)
-    pos[i * 3 + 2] = r * Math.cos(phi)
-    const t = Math.random()
-    col[i * 3]     = 0.5 + t * 0.5
-    col[i * 3 + 1] = 0.7 + t * 0.3
-    col[i * 3 + 2] = 0.7 + t * 0.3
-  }
-  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3))
-  geo.setAttribute('color', new THREE.BufferAttribute(col, 3))
-  // fog would otherwise swallow anything this far out
-  const mat = new THREE.PointsMaterial({ size: 0.18, vertexColors: true, transparent: true, opacity: 0.8, fog: false })
-  s.scene.add(new THREE.Points(geo, mat))
+const _v = new THREE.Vector3()
+const _sun = new THREE.Vector3()
+const _fwd = new THREE.Vector3()
+
+function applyFade(s, el) {
+  if (!el) return
+  const o = s.fade.toFixed(3)
+  if (el.dataset.o === o) return
+  el.dataset.o = o
+  el.style.opacity = o
+  el.style.background = s.fadeColor
+  el.style.visibility = s.fade > 0.001 ? 'visible' : 'hidden'
 }
 
-function buildNodes(s) {
-  NODES.forEach(n => {
-    const [x, y, z] = n.pos
-    const col = new THREE.Color(n.color)
-
-    // energy core: dark centre, bright fresnel rim and slow scan bands
-    const geo = new THREE.SphereGeometry(n.r, 48, 48)
-    const mat = new THREE.ShaderMaterial({
-      uniforms: {
-        color: { value: col },
-        time:  { value: 0 },
-        boost: { value: 1 },
-        core:  { value: n.kind === 'core' ? 0.34 : 0.24 },
-      },
-      vertexShader: `
-        varying vec3 vNormal;
-        varying vec3 vView;
-        varying vec3 vPos;
-        void main() {
-          vec4 mv = modelViewMatrix * vec4(position, 1.0);
-          vNormal = normalize(normalMatrix * normal);
-          vView = normalize(-mv.xyz);
-          vPos = position;
-          gl_Position = projectionMatrix * mv;
-        }
-      `,
-      fragmentShader: `
-        uniform vec3 color;
-        uniform float time;
-        uniform float boost;
-        uniform float core;
-        varying vec3 vNormal;
-        varying vec3 vView;
-        varying vec3 vPos;
-        void main() {
-          float facing = max(dot(normalize(vNormal), normalize(vView)), 0.0);
-          float rim = pow(1.0 - facing, 2.4);
-          float heart = pow(facing, 3.0);
-          float bands = smoothstep(0.82, 1.0, sin(vPos.y * 9.0 - time * 1.4)) * 0.18;
-          vec3 c = color * (core * heart + 0.05)
-                 + color * rim * 1.25 * boost
-                 + color * bands * (0.4 + rim)
-                 + vec3(1.0) * pow(rim, 4.0) * 0.35;
-          gl_FragColor = vec4(c, 1.0);
-          #include <colorspace_fragment>
-        }
-      `,
-    })
-    const mesh = new THREE.Mesh(geo, mat)
-    mesh.position.set(x, y, z)
-    mesh.userData = { nodeId: n.id }
-    s.scene.add(mesh)
-    s.nodeMeshes[n.id] = mesh
-
-    // wireframe shell turning slowly around the core
-    const shellGeo = new THREE.EdgesGeometry(new THREE.IcosahedronGeometry(n.r * 1.22, 1))
-    const shellMat = new THREE.LineBasicMaterial({ color: col, transparent: true, opacity: 0.2, depthWrite: false })
-    const shell = new THREE.LineSegments(shellGeo, shellMat)
-    shell.position.set(x, y, z)
-    s.scene.add(shell)
-    s.nodeShells[n.id] = shell
-
-    // glow (additive billboard)
-    const glowSize = n.r * (n.kind === 'core' ? 9 : 7)
-    const glowGeo = new THREE.PlaneGeometry(glowSize, glowSize)
-    const glowMat = new THREE.ShaderMaterial({
-      uniforms: {
-        color: { value: col },
-        intensity: { value: 1.0 },
-      },
-      vertexShader: `
-        varying vec2 vUv;
-        void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }
-      `,
-      fragmentShader: `
-        uniform vec3 color;
-        uniform float intensity;
-        varying vec2 vUv;
-        void main() {
-          float d = length(vUv - vec2(0.5));
-          float a = max(0.0, 1.0 - d * 2.2);
-          a = pow(a, 2.2) * intensity;
-          gl_FragColor = vec4(color, a * 0.55);
-        }
-      `,
-      transparent: true,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      side: THREE.DoubleSide,
-    })
-    const glow = new THREE.Mesh(glowGeo, glowMat)
-    glow.position.set(x, y, z)
-    s.scene.add(glow)
-    s.nodeGlows[n.id] = glow
-
-    // equatorial ring
-    const ringGeo = new THREE.TorusGeometry(n.r + 0.4, 0.05, 8, 48)
-    const ringMat = new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.4 })
-    const ring = new THREE.Mesh(ringGeo, ringMat)
-    ring.position.set(x, y, z)
-    ring.rotation.x = Math.PI / 2
-    s.scene.add(ring)
-    s.nodeRings[n.id] = ring
-  })
-}
-
-function buildEdges(s) {
-  EDGES.forEach(([a, b]) => {
-    const na = NODE_MAP[a], nb = NODE_MAP[b]
-    const pts = [new THREE.Vector3(...na.pos), new THREE.Vector3(...nb.pos)]
-    const geo = new THREE.BufferGeometry().setFromPoints(pts)
-    const mat = new THREE.LineBasicMaterial({ color: 0x4a9e72, transparent: true, opacity: 0.55 })
-    const line = new THREE.Line(geo, mat)
-    s.scene.add(line)
-    s.edgeMeshes.push({ line, mat, a, b })
-  })
-}
-
-// signal packets: two per edge, travelling in opposite directions
-function buildPackets(s) {
-  const count = EDGES.length * 2
-  const pos = new Float32Array(count * 3)
-  const col = new Float32Array(count * 3)
-  const routes = []
-  for (let i = 0; i < count; i++) {
-    const [a, b] = EDGES[i >> 1]
-    const forward = i % 2 === 0
-    const from = new THREE.Vector3(...NODE_MAP[forward ? a : b].pos)
-    const to = new THREE.Vector3(...NODE_MAP[forward ? b : a].pos)
-    const c = new THREE.Color(NEON_COLORS[forward ? a : b])
-    col[i * 3] = c.r
-    col[i * 3 + 1] = c.g
-    col[i * 3 + 2] = c.b
-    routes.push({ from, to, speed: 4 / from.distanceTo(to), offset: Math.random() })
-  }
-  const geo = new THREE.BufferGeometry()
-  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3))
-  geo.setAttribute('color', new THREE.BufferAttribute(col, 3))
-  const mat = new THREE.PointsMaterial({
-    size: 0.5,
-    map: dotTexture(),
-    vertexColors: true,
-    transparent: true,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-  })
-  const points = new THREE.Points(geo, mat)
-  s.scene.add(points)
-  s.packets = { points, routes, tmp: new THREE.Vector3() }
-}
-
-function updatePackets(s, t) {
-  const { points, routes, tmp } = s.packets
-  const attr = points.geometry.attributes.position
-  routes.forEach((r, i) => {
-    const p = (t * r.speed + r.offset) % 1
-    tmp.lerpVectors(r.from, r.to, p)
-    attr.setXYZ(i, tmp.x, tmp.y, tmp.z)
-  })
-  attr.needsUpdate = true
-}
-
-function buildOrbitRings(s) {
-  NODES.forEach((n, i) => {
-    const col = NEON_COLORS[n.id]
-    const orbitR = n.r + 2.8
-    const tiltX  = 0.3 + (i * 0.37) % 0.8
-    const tiltZ  = 0.2 + (i * 0.29) % 0.6
-
-    const ringGeo = new THREE.TorusGeometry(orbitR, 0.04, 8, 80)
-    const ringMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(col), transparent: true, opacity: 0.35 })
-    const ringMesh = new THREE.Mesh(ringGeo, ringMat)
-    ringMesh.position.set(...n.pos)
-    ringMesh.rotation.x = tiltX
-    ringMesh.rotation.z = tiltZ
-    s.scene.add(ringMesh)
-
-    const canvas = document.createElement('canvas')
-    canvas.width = LABEL_W
-    canvas.height = LABEL_H
-    drawLabel(canvas, n.label, col)
-    const spriteMat = new THREE.SpriteMaterial({
-      map: new THREE.CanvasTexture(canvas),
-      transparent: true,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      opacity: 0.9,
-    })
-    const sprite = new THREE.Sprite(spriteMat)
-    // big enough to read from across the graph, small enough not to swamp the node up close
-    const sw = 0.8 + n.r * 0.5
-    sprite.scale.set(sw * (LABEL_W / LABEL_H), sw, 1)
-    s.scene.add(sprite)
-
-    s.orbitRings[n.id] = {
-      sprite,
-      canvas,
-      ringMesh,
-      tiltX,
-      tiltZ,
-      orbitR,
-      angle: (i / NODES.length) * Math.PI * 2,
-      speed: 0.4 + (i * 0.07) % 0.3,
+function updateMarkers(s, container) {
+  if (!container) return
+  const show = s.mode === 'space' && !s.trans
+  container.style.visibility = show ? 'visible' : 'hidden'
+  if (!show) return
+  const cam = s.camera
+  const w = window.innerWidth
+  const h = window.innerHeight
+  const fovScale = h / (2 * Math.tan((cam.fov * Math.PI) / 360))
+  for (const el of container.children) {
+    const id = el.dataset.id
+    s.system.positionOf(id, _v)
+    const dist = _v.distanceTo(cam.position)
+    const radius = s.system.radiusOf(id)
+    _v.project(cam)
+    if (_v.z > 1 || Math.abs(_v.x) > 1.15 || Math.abs(_v.y) > 1.15) {
+      el.style.display = 'none'
+      continue
     }
-  })
+    el.style.display = ''
+    const x = (_v.x * 0.5 + 0.5) * w
+    const y = (-_v.y * 0.5 + 0.5) * h
+    const size = Math.max(20, ((radius * 1.3) / dist) * fovScale * 2)
+    el.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`
+    el.style.setProperty('--s', `${size.toFixed(1)}px`)
+    el.classList.toggle('is-hover', s.hovered === id)
+    el.classList.toggle('is-current', s.currentNode === id)
+    el.classList.toggle('is-near', size > h * 0.3)
+    if (s.frame % 12 === 0) {
+      const d = el.querySelector('[data-dist]')
+      if (d) d.textContent = `${(dist / 36).toFixed(2)} AU`
+    }
+  }
 }
 
-function updateEdgeColors(s) {
-  s.edgeMeshes.forEach(({ mat, a, b }) => {
-    const act = a === s.currentNode || b === s.currentNode
-    mat.color.set(act ? 0x7CFFB2 : 0x4a9e72)
-    mat.opacity = act ? 0.85 : 0.55
+function updateFlare(s, container, inSpace) {
+  if (!container || !s.camera) return
+  const cam = s.camera
+  let vis = 0
+  if (inSpace) {
+    _sun.set(0, 0, 0)
+    const toSun = _v.copy(_sun).sub(cam.position)
+    const sunDist = toSun.length()
+    toSun.normalize()
+    s.raycaster.set(cam.position, toSun)
+    s.raycaster.far = Math.max(0, sunDist - STAR.radius)
+    const blockers = s.system.pickables.filter(o => o.userData.nodeId !== STAR.id)
+    vis = s.raycaster.intersectObjects(blockers).length > 0 ? 0 : 1
+    s.raycaster.far = Infinity
+  } else if (s.surface) {
+    _sun.copy(cam.position).addScaledVector(s.surface.sunDir, 1000)
+    const up = _v.copy(cam.position).normalize()
+    vis = smooth(-0.02, 0.06, up.dot(s.surface.sunDir)) * 0.3
+  }
+  cam.getWorldDirection(_fwd)
+  const facing = _v.copy(_sun).sub(cam.position).normalize().dot(_fwd)
+  _v.copy(_sun).project(cam)
+  const onScreen = 1 - smooth(0.85, 1.15, Math.max(Math.abs(_v.x), Math.abs(_v.y)))
+  vis *= onScreen * smooth(0.2, 0.6, facing) * (1 - s.fade)
+  const prev = Number(container.dataset.v || 0)
+  const v = prev + (vis - prev) * 0.25
+  container.dataset.v = v.toFixed(3)
+  container.style.opacity = v.toFixed(3)
+  if (v < 0.01) return
+  const w = window.innerWidth
+  const h = window.innerHeight
+  const sx = (_v.x * 0.5 + 0.5) * w
+  const sy = (-_v.y * 0.5 + 0.5) * h
+  for (const el of container.children) {
+    const k = Number(el.dataset.k)
+    const x = sx + (w / 2 - sx) * k
+    const y = sy + (h / 2 - sy) * k
+    el.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) translate(-50%, -50%)`
+  }
+}
+
+function telemetry(s) {
+  if (!s.camera) return null
+  const surf = s.surface
+  if (!surf || s.mode === 'space') return { mode: s.mode, planet: s.planet }
+  const w = s.walk
+  const { north, east } = tangentFrame(w.n)
+  const heading = (Math.atan2(w.fwd.dot(east), w.fwd.dot(north)) * 180) / Math.PI
+  const stations = surf.stations.map(st => {
+    const t = st.n.clone().addScaledVector(w.n, -st.n.dot(w.n))
+    const bearing = (Math.atan2(t.dot(east), t.dot(north)) * 180) / Math.PI
+    const dist = surf.R * Math.acos(clamp(w.n.dot(st.n), -1, 1))
+    return { index: st.index, title: st.title, bearing, dist }
   })
+  return {
+    mode: s.mode,
+    planet: s.planet,
+    heading: (heading + 360) % 360,
+    lat: (Math.asin(clamp(w.n.y, -1, 1)) * 180) / Math.PI,
+    lon: (Math.atan2(w.n.x, w.n.z) * 180) / Math.PI,
+    alt: w.ground + w.alt,
+    sunElev: (Math.asin(clamp(w.n.dot(surf.sunDir), -1, 1)) * 180) / Math.PI,
+    speed: w.speed,
+    auto: w.auto,
+    active: s.active,
+    stations,
+  }
 }

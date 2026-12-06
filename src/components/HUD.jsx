@@ -79,7 +79,7 @@ export function HUD({ currentNode, getPosition, onNav }) {
             <line x1="8" y1="8" x2="2" y2="13" stroke="rgba(184,156,255,.25)" strokeWidth=".7"/>
             <line x1="8" y1="8" x2="14" y2="13" stroke="rgba(184,156,255,.25)" strokeWidth=".7"/>
           </svg>
-          <span className={styles.brand}>UserOS 1.0</span>
+          <span className={styles.brand}>UserOS 2.0</span>
           <span className={styles.sep}>|</span>
           <span className={styles.sig}>/{currentNode.toUpperCase()}</span>
           <span className={`${styles.sep} ${styles.wideOnly}`}>|</span>

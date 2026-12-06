@@ -134,6 +134,14 @@
 .btnGhost:hover { color: var(--txt); border-color: rgba(255,255,255,.4); }
 .btn:focus-visible, .btnGhost:focus-visible { outline: 1px solid var(--sig); outline-offset: 3px; }
 
+.explain {
+  max-width: 48ch;
+  font-size: 11px;
+  line-height: 1.7;
+  color: var(--dim);
+  margin-top: 4px;
+}
+
 .keys {
   display: flex;
   flex-wrap: wrap;
@@ -283,7 +291,6 @@
 /* phones: the bottom sheet covers the lower screen, so the hint moves under the HUD */
 @media (max-width: 720px) {
   .hint {
-    bottom: auto;
-    top: calc(var(--hud-h, 58px) + 36px);
+    bottom: calc(var(--con-h, 36px) + 150px);
   }
 }

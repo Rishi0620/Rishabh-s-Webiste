@@ -1,9 +1,22 @@
-# UserOS 1.0 — Rishabh Bhargav's personal website
+# UserOS 2.0 — Rishabh Bhargav's personal website
 
-A first-person 3D portfolio built with **React + Vite + Three.js**.
-Each glowing node in the graph is a section of the portfolio; fly to one and its panel opens.
+A portfolio you explore as a star system, built with **React + Vite + Three.js**.
+The core section is the star; every other section is a world. Fly to a world to read its panel, or
+land on it and walk among its beacons: each one holds part of the portfolio.
 
 **Live:** https://rishabh-bhargav-site.vercel.app
+
+| World | Section | Kind |
+|---|---|---|
+| SOL-RB (the star) | Core | profile, stats |
+| HALCYON | About | ocean world: forests, mountains, clouds, city lights at night |
+| ARES | Projects | red desert: canyons, craters, dust storms |
+| PYRA | Experience | volcanic: lava seas, rifts, embers |
+| CRYO | Skills | ice world: crevasses, crystal spires, snow |
+| SELENE | Contact | airless moon: craters, a black sky by day |
+| KHEPRI | Archive | ringed dune world: mesas, rings across the sky |
+
+Nothing is loaded from image files: every planet, sky and patch of ground is generated from noise.
 
 ---
 
@@ -25,21 +38,35 @@ index.html              Entry HTML (title, meta tags, no-JS fallback)
 public/favicon.svg
 src/
 ├── main.jsx            React root mount
-├── App.jsx             Wires the scene, input and UI together
+├── App.jsx             Wires the engine, input and UI together; tracks space / surface mode
 ├── index.css           Global CSS variables + reset
 │
 ├── data/
 │   ├── content.js      Everything the site says — edit this to update the portfolio
-│   └── graph.js        Node positions, edges, colours
+│   ├── graph.js        The sections: order, labels, UI accent colours
+│   ├── system.js       The star system: each section's world, orbit and kind; what each kind looks like
+│   └── stations.js     The beacons on each world and what they show
+│
+├── engine/             Three.js, no React
+│   ├── noise.js        Simplex noise + fbm, in GLSL (shaders) and JS (terrain)
+│   ├── sky.js          Milky Way / nebula cube map (baked once) and the star field
+│   ├── bodies.js       Planet, cloud, atmosphere, ring and star shaders
+│   ├── system.js       The star system scene: star, worlds, moons, orbits, asteroid belt
+│   ├── terrain.js      Walkable ground for each kind of world, levelled plazas for beacons
+│   ├── materials.js    Ground detail, water, lava, beacon beams, weather particles
+│   └── surface.js      A world's surface: sky, light, ground, scenery, landing pad, beacons
 │
 ├── hooks/
-│   ├── useScene.js     Three.js scene, animation loop, flights between nodes
+│   ├── useScene.js     The engine: rendering + bloom, flights, landing / take-off, walking
 │   ├── useCamera.js    Keyboard, mouse look, pointer lock, touch
 │   └── useCssVarHeight.js
 │
 └── components/
-    ├── HUD.jsx          Top bar: status, clock, section nav
-    ├── Panel.jsx        Content panel for each node
+    ├── HUD.jsx          Top bar: status, clock, section nav, contact links
+    ├── Panel.jsx        A section's panel in space, with the Land button
+    ├── SurfaceHUD.jsx   On a world: compass, telemetry, beacon list, return to orbit
+    ├── StationCard.jsx  What a beacon says, while you stand at it
+    ├── Overlays.jsx     Planet markers, lens flare, entry fade, touch joystick
     ├── Console.jsx      Terminal: boot sequence + commands
     └── LockOverlay.jsx  Splash screen, crosshair, controls hint, fly bar
 ```
@@ -52,52 +79,57 @@ All copy lives in `src/data/content.js`:
 
 | Export | Shown in |
 |---|---|
-| `PROFILE` | Core and About panels, console `whoami` |
-| `PROJECTS` | Projects panel, console `projects` / `open` |
-| `EXPERIENCE` | Experience panel |
-| `SKILLS` | Skills panel |
-| `CONTACT`, `AVAILABILITY` | Contact panel |
-| `ARCHIVE` | Archive panel |
+| `PROFILE` | Core and About panels, splash, console `whoami`, beacons on HALCYON |
+| `PROJECTS` | Projects panel, console `projects` / `open`, one beacon each on ARES |
+| `EXPERIENCE` | Experience panel, one beacon each on PYRA |
+| `SKILLS` | Skills panel, beacons on CRYO |
+| `CONTACT`, `AVAILABILITY` | Contact panel, top bar links, beacons on SELENE |
+| `ARCHIVE` | Archive panel, beacons on KHEPRI |
 
-To add a project, append an object to `PROJECTS`. Give it `links: { live, repo }` and the card shows the links.
+Add a project to `PROJECTS` and it gets a card in the panel and its own beacon on ARES. Give it
+`links: { live, repo }` and the card shows the links; standing at its beacon, **E** opens them.
 
-## Adding a node
+## Adding a world
 
-Add it to `src/data/graph.js`:
-
-```js
-// NODES
-{ id: 'blog', label: 'BLOG', pos: [30, 10, -20], color: 0x7CFFB2, r: 1.5, kind: 'leaf' }
-// EDGES
-['core', 'blog']
-// NEON_COLORS
-blog: '#7CFFB2'
-```
-
-The node appears in the scene, the top nav and the console automatically. Then add its content
-component to `CONTENT_MAP` and `PANEL_META` in `Panel.jsx`.
+1. Add the section to `NODES` in `src/data/graph.js`.
+2. Add a body to `BODIES` in `src/data/system.js` with an orbit, a size and a `type`
+   (`ocean`, `mars`, `volcanic`, `ice`, `moon`, `desert`), or add a new type to `TYPES`.
+3. Add its beacons to `STATIONS` in `src/data/stations.js`.
+4. Add its panel content to `CONTENT_MAP` and `PANEL_META` in `Panel.jsx`.
 
 ---
 
 ## Controls
 
+**In space**
+
 | Input | Action |
 |---|---|
 | **ENTER SYSTEM** / click | Enter the 3D space; the cursor is captured |
 | **SKIP TO PORTFOLIO** | Open the panels straight away, without free look |
-| **Mouse move** | Look around, a full 360° like a PC game |
-| **W A S D** / arrows | Fly forward / left / back / right |
-| **Q / E** | Fly down / up |
-| **Click a node** | Fly to it and open its panel |
-| **Click empty space** | Fly forward |
-| **✕ CLOSE** on a panel | Back to free look |
-| **← / →** panel footer | Previous / next section |
+| **Mouse move** | Look around, a full 360° |
+| **W A S D** / arrows, **Q / E** | Fly; down / up |
+| **Shift** | Boost |
+| **Click a world** (or its marker) | Fly there and open its panel |
+| **LAND** in a panel | Descend to the surface |
 | **ESC** | Close the open panel; with none open, release the cursor and leave the 3D space |
 | **/** | Focus the console |
-| Touch: **drag** / **tap** | Look around / fly to a node |
 
-While a panel is open the cursor is visible and the view holds still; close the panel to look around again.
-The top nav works without entering the 3D space, and the site falls back to panels only when WebGL is unavailable.
+**On a world**
+
+| Input | Action |
+|---|---|
+| **W A S D** / arrows | Walk |
+| **Shift** / **Space** | Run / jump (gravity differs from world to world) |
+| **Mouse move** | Look around |
+| **Click a beacon** (or its row, or its compass marker) | Walk to it |
+| **Mouse wheel** | Scroll the beacon card you're reading |
+| **E** | Open the link at the beacon you're standing at |
+| **T** / **RETURN TO ORBIT** | Take off |
+| **ESC** | Release the cursor (you stay on the ground) |
+
+Touch: drag to look, tap a world or a beacon to go there; on a world, the stick walks.
+The top nav works everywhere: from a world's surface it takes off and flies to the section.
 
 ## Console commands
 
@@ -105,7 +137,9 @@ The top nav works without entering the 3D space, and the site falls back to pane
 help              list all commands
 whoami            operator identity
 ls                list nodes
-goto <node>       fly to a node
+goto <node>       fly to a world
+land [world]      land on a world (or the current one): `land ares`, `land projects`
+orbit             leave the surface for orbit
 projects          list projects
 open <project>    open a project's live site or repo
 contact           print contact channels
@@ -116,6 +150,14 @@ clear             clear the buffer
 ```
 
 ---
+
+## Rendering notes
+
+- One `WebGLRenderer` with an `EffectComposer` (render → bloom → ACES tone mapping). Shader colours
+  are linear HDR; anything brighter than the bloom threshold (the star, lava, beacons) glows.
+- Phones and narrow screens get a lighter build: fewer stars and asteroids, coarser planets and
+  terrain, smaller shadow maps and a lower pixel ratio.
+- Without WebGL the site falls back to the panels alone.
 
 ## Deployment
 

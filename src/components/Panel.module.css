@@ -424,3 +424,60 @@ a.contactVal:hover { color: var(--sig); }
   .pTag, .trDetail { font-size: 12.5px; }
 }
 @keyframes slideUp { from { transform: translateY(32px); opacity: 0 } }
+
+/* landing call-to-action at the top of a world's panel */
+.landCard {
+  display: grid;
+  grid-template-columns: 54px 1fr auto;
+  align-items: center;
+  gap: 14px;
+  padding: 14px;
+  margin-bottom: 22px;
+  border: 1px solid color-mix(in srgb, var(--nc) 40%, transparent);
+  background:
+    radial-gradient(120% 140% at 0% 50%, color-mix(in srgb, var(--nc) 12%, transparent), transparent 60%),
+    rgba(255,255,255,.02);
+  position: relative;
+  overflow: hidden;
+}
+.landCard::after {
+  content: '';
+  position: absolute; inset: 0;
+  background: linear-gradient(100deg, transparent 30%, color-mix(in srgb, var(--nc) 10%, transparent) 50%, transparent 70%);
+  transform: translateX(-100%);
+  animation: sweep 3.2s ease-in-out 0.6s infinite;
+  pointer-events: none;
+}
+@keyframes sweep { 60%, 100% { transform: translateX(100%) } }
+.landPlanet {
+  width: 54px; height: 54px;
+  border-radius: 50%;
+  box-shadow: inset -12px -8px 18px rgba(0,0,0,.75), 0 0 18px var(--glow, rgba(120,180,255,.35));
+  background: var(--planet, radial-gradient(circle at 35% 35%, #5a8fd0, #1b3a66 70%));
+}
+.landPlanet[data-type="ocean"]    { --planet: radial-gradient(circle at 34% 32%, #6fb2e0, #1a5f86 45%, #0a2440 75%); --glow: rgba(94,166,255,.5); }
+.landPlanet[data-type="mars"]     { --planet: radial-gradient(circle at 34% 32%, #e39a68, #b4552c 50%, #4a1c0e 80%); --glow: rgba(240,162,114,.35); }
+.landPlanet[data-type="volcanic"] { --planet: radial-gradient(circle at 34% 32%, #6e5a4e, #2a201b 55%, #120c09 80%); --glow: rgba(255,110,40,.55); }
+.landPlanet[data-type="ice"]      { --planet: radial-gradient(circle at 34% 32%, #ffffff, #b6d8ec 45%, #4e7891 82%); --glow: rgba(162,220,255,.45); }
+.landPlanet[data-type="moon"]     { --planet: radial-gradient(circle at 34% 32%, #c9c6c2, #7c7976 50%, #2e2d2c 82%); --glow: rgba(255,255,255,.12); }
+.landPlanet[data-type="desert"]   { --planet: radial-gradient(circle at 34% 32%, #f6d9a4, #c9965a 50%, #5c3b25 82%); --glow: rgba(255,210,154,.4); }
+.landKicker { font-size: 9.5px; letter-spacing: .22em; text-transform: uppercase; color: var(--nc); }
+.landName { font-family: 'Space Grotesk', sans-serif; font-size: 19px; font-weight: 600; letter-spacing: .04em; margin-top: 2px; }
+.landMeta { font-size: 10.5px; color: var(--mut); margin-top: 2px; }
+.landBtn {
+  position: relative;
+  z-index: 1;
+  font: inherit;
+  font-size: 11px;
+  letter-spacing: .16em;
+  text-transform: uppercase;
+  color: #031008;
+  background: var(--nc);
+  border: none;
+  padding: 10px 16px;
+  cursor: pointer;
+  box-shadow: 0 0 22px color-mix(in srgb, var(--nc) 45%, transparent);
+  transition: box-shadow .2s, transform .2s;
+}
+.landBtn:hover { box-shadow: 0 0 34px color-mix(in srgb, var(--nc) 70%, transparent); transform: translateY(-1px); }
+.landBtn:focus-visible { outline: 1px solid var(--txt); outline-offset: 3px; }
