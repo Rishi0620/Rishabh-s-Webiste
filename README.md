@@ -84,13 +84,15 @@ component to `CONTENT_MAP` and `PANEL_META` in `Panel.jsx`.
 | Input | Action |
 |---|---|
 | **ENTER SYSTEM** / click | Enter the 3D space; the cursor is captured |
+| **SKIP TO PORTFOLIO** | Open the panels straight away, without free look |
 | **Mouse move** | Look around, a full 360° like a PC game |
 | **W A S D** / arrows | Fly forward / left / back / right |
 | **Q / E** | Fly down / up |
 | **Click a node** | Fly to it and open its panel |
 | **Click empty space** | Fly forward |
 | **✕ CLOSE** on a panel | Back to free look |
-| **ESC** | Release the cursor and leave the 3D space |
+| **← / →** panel footer | Previous / next section |
+| **ESC** | Close the open panel; with none open, release the cursor and leave the 3D space |
 | **/** | Focus the console |
 | Touch: **drag** / **tap** | Look around / fly to a node |
 

@@ -2,12 +2,17 @@ import { useEffect, useRef, useCallback } from 'react'
 import * as THREE from 'three'
 import { NODES, EDGES, NODE_MAP, NEON_COLORS } from '../data/graph'
 
-const LABEL_FONT = "bold 32px 'JetBrains Mono', monospace"
-const LABEL_W = 320
-const LABEL_H = 64
+const LABEL_FONT = "bold 52px 'JetBrains Mono', monospace"
+const LABEL_W = 512
+const LABEL_H = 128
 const MAX_PITCH = Math.PI / 2 - 0.08
 const FLY_SPEED = 22
-const NODE_STANDOFF = 6
+// arrival distance from a node's centre: STANDOFF_PER_R × radius + STANDOFF_BASE, so nodes arrive at a similar size
+const STANDOFF_PER_R = 5
+const STANDOFF_BASE = 3
+// idle sway on the splash screen, in radians
+const IDLE_YAW = 0.2
+const IDLE_PITCH = 0.06
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v))
 
@@ -30,13 +35,27 @@ function drawLabel(canvas, text, hexColor) {
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
   ctx.shadowColor = hexColor
-  ctx.shadowBlur = 22
+  ctx.shadowBlur = 28
   ctx.fillStyle = hexColor
   ctx.fillText(text, LABEL_W / 2, LABEL_H / 2)
-  ctx.shadowBlur = 6
+  ctx.shadowBlur = 8
   ctx.fillStyle = '#ffffff'
   ctx.globalAlpha = 0.85
   ctx.fillText(text, LABEL_W / 2, LABEL_H / 2)
+}
+
+// soft round sprite for the data packets travelling along the edges
+function dotTexture() {
+  const c = document.createElement('canvas')
+  c.width = c.height = 64
+  const ctx = c.getContext('2d')
+  const g = ctx.createRadialGradient(32, 32, 0, 32, 32, 32)
+  g.addColorStop(0, 'rgba(255,255,255,1)')
+  g.addColorStop(0.25, 'rgba(255,255,255,.75)')
+  g.addColorStop(1, 'rgba(255,255,255,0)')
+  ctx.fillStyle = g
+  ctx.fillRect(0, 0, 64, 64)
+  return new THREE.CanvasTexture(c)
 }
 
 function createState() {
@@ -50,7 +69,9 @@ function createState() {
     nodeMeshes: {},
     nodeGlows: {},
     nodeRings: {},
+    nodeShells: {},
     edgeMeshes: [],
+    packets: null,
     orbitRings: {},
     // orientation = base (set by flights and by looking around) + bias (set by layout)
     baseYaw: 0,
@@ -61,6 +82,9 @@ function createState() {
     biasPitchTarget: 0,
     // free look + movement; off while the overlay or a panel has the visitor's attention
     lookEnabled: false,
+    // splash screen: the view sways gently until the visitor enters
+    idle: true,
+    idleAmp: 1,
     keys: { w: false, a: false, s: false, d: false, q: false, e: false },
     fly: null,
     currentNode: 'core',
@@ -110,14 +134,15 @@ export function useScene({ canvasRef, onArrive, onHover, onFlyChange, onInitErro
     s.nodeMeshes = {}
     s.nodeGlows = {}
     s.nodeRings = {}
+    s.nodeShells = {}
     s.edgeMeshes = []
     s.orbitRings = {}
 
     buildStars(s)
     buildNodes(s)
     buildEdges(s)
+    buildPackets(s)
     buildOrbitRings(s)
-    buildLights(s)
     updateEdgeColors(s)
 
     // Labels are drawn before the web font is guaranteed to exist; redraw once it loads.
@@ -169,9 +194,13 @@ export function useScene({ canvasRef, onArrive, onHover, onFlyChange, onInitErro
         }
       }
 
+      s.idleAmp += ((s.idle ? 1 : 0) - s.idleAmp) * Math.min(1, dt * 0.8)
+      const swayYaw = Math.sin(t * 0.13) * IDLE_YAW * s.idleAmp
+      const swayPitch = Math.sin(t * 0.09) * IDLE_PITCH * s.idleAmp
+
       camEuler.set(
-        clamp(s.basePitch + s.biasPitch, -MAX_PITCH, MAX_PITCH),
-        s.baseYaw + s.biasYaw,
+        clamp(s.basePitch + s.biasPitch + swayPitch, -MAX_PITCH, MAX_PITCH),
+        s.baseYaw + s.biasYaw + swayYaw,
         0,
         'YXZ'
       )
@@ -215,6 +244,16 @@ export function useScene({ canvasRef, onArrive, onHover, onFlyChange, onInitErro
         const scale = mesh.scale.x + ((id === s.hoveredNode ? 1.12 : 1) - mesh.scale.x) * Math.min(1, dt * 10)
         mesh.scale.setScalar(scale)
 
+        const hot = id === s.hoveredNode || id === s.currentNode
+        mesh.material.uniforms.time.value = t
+        mesh.material.uniforms.boost.value += ((hot ? 1.35 : 1) - mesh.material.uniforms.boost.value) * Math.min(1, dt * 6)
+
+        const shell = s.nodeShells[id]
+        shell.position.y = floatY
+        shell.rotation.y = t * 0.12 + n.pos[0]
+        shell.rotation.x = t * 0.05
+        shell.material.opacity = hot ? 0.38 : 0.2
+
         const glow = s.nodeGlows[id]
         glow.position.y = floatY
         glow.quaternion.copy(s.camera.quaternion)
@@ -235,12 +274,14 @@ export function useScene({ canvasRef, onArrive, onHover, onFlyChange, onInitErro
         const nodeY = s.nodeMeshes[id].position.y
         ring.sprite.position.set(n.pos[0] + fx, nodeY + fy, n.pos[2] + rz)
         // fade the label out as the camera closes in, so it never fills the screen
-        const near = clamp((ring.sprite.position.distanceTo(s.camera.position) - 5) / 9, 0, 1)
+        const near = clamp((ring.sprite.position.distanceTo(s.camera.position) - 8) / 10, 0, 1)
         ring.sprite.material.opacity = (0.7 + Math.sin(t * 1.2 + n.pos[0]) * 0.2) * near
         ring.ringMesh.position.y = nodeY
         ring.ringMesh.material.opacity = 0.2 + Math.sin(t * 0.9 + n.pos[2]) * 0.1
         ring.ringMesh.rotation.y = t * 0.08
       })
+
+      updatePackets(s, t)
 
       s.renderer.render(s.scene, s.camera)
     }
@@ -270,6 +311,10 @@ export function useScene({ canvasRef, onArrive, onHover, onFlyChange, onInitErro
     const s = stateRef.current
     s.lookEnabled = enabled
     if (!enabled) Object.keys(s.keys).forEach((k) => { s.keys[k] = false })
+  }, [])
+
+  const setIdle = useCallback((idle) => {
+    stateRef.current.idle = idle
   }, [])
 
   const setKey = useCallback((key, down) => {
@@ -308,9 +353,10 @@ export function useScene({ canvasRef, onArrive, onHover, onFlyChange, onInitErro
     const dir = s.camera.position.clone().sub(nodePos)
     if (dir.lengthSq() < 1e-4) dir.set(0, 0, 1)
     dir.normalize()
-    // stand further back on portrait screens, where the horizontal field of view is narrow
-    const standoff = NODE_STANDOFF * clamp(1 / s.camera.aspect, 1, 2.2)
-    const toPos = nodePos.clone().addScaledVector(dir, n.r + standoff)
+    // stand far enough back that the node sits in the scene rather than filling it,
+    // and further still on portrait screens, where the horizontal field of view is narrow
+    const standoff = (n.r * STANDOFF_PER_R + STANDOFF_BASE) * clamp(1 / s.camera.aspect, 1, 1.9)
+    const toPos = nodePos.clone().addScaledVector(dir, standoff)
 
     // end the flight facing the node
     const toYaw = Math.atan2(dir.x, dir.z)
@@ -356,7 +402,7 @@ export function useScene({ canvasRef, onArrive, onHover, onFlyChange, onInitErro
     cbRef.current.onFlyChange?.(true)
   }, [flyToNode])
 
-  return { setLookEnabled, setKey, nudgeLook, setViewBias, getPosition, flyToNode, pick }
+  return { setLookEnabled, setIdle, setKey, nudgeLook, setViewBias, getPosition, flyToNode, pick }
 }
 
 // ── scene builders ─────────────────────────────────────────────────────────────
@@ -390,19 +436,62 @@ function buildNodes(s) {
     const [x, y, z] = n.pos
     const col = new THREE.Color(n.color)
 
-    const geo = new THREE.SphereGeometry(n.r, 32, 32)
-    const mat = new THREE.MeshStandardMaterial({
-      color: col,
-      emissive: col,
-      emissiveIntensity: n.kind === 'core' ? 0.8 : 0.5,
-      roughness: 0.3,
-      metalness: 0.6,
+    // energy core: dark centre, bright fresnel rim and slow scan bands
+    const geo = new THREE.SphereGeometry(n.r, 48, 48)
+    const mat = new THREE.ShaderMaterial({
+      uniforms: {
+        color: { value: col },
+        time:  { value: 0 },
+        boost: { value: 1 },
+        core:  { value: n.kind === 'core' ? 0.34 : 0.24 },
+      },
+      vertexShader: `
+        varying vec3 vNormal;
+        varying vec3 vView;
+        varying vec3 vPos;
+        void main() {
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          vNormal = normalize(normalMatrix * normal);
+          vView = normalize(-mv.xyz);
+          vPos = position;
+          gl_Position = projectionMatrix * mv;
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 color;
+        uniform float time;
+        uniform float boost;
+        uniform float core;
+        varying vec3 vNormal;
+        varying vec3 vView;
+        varying vec3 vPos;
+        void main() {
+          float facing = max(dot(normalize(vNormal), normalize(vView)), 0.0);
+          float rim = pow(1.0 - facing, 2.4);
+          float heart = pow(facing, 3.0);
+          float bands = smoothstep(0.82, 1.0, sin(vPos.y * 9.0 - time * 1.4)) * 0.18;
+          vec3 c = color * (core * heart + 0.05)
+                 + color * rim * 1.25 * boost
+                 + color * bands * (0.4 + rim)
+                 + vec3(1.0) * pow(rim, 4.0) * 0.35;
+          gl_FragColor = vec4(c, 1.0);
+          #include <colorspace_fragment>
+        }
+      `,
     })
     const mesh = new THREE.Mesh(geo, mat)
     mesh.position.set(x, y, z)
     mesh.userData = { nodeId: n.id }
     s.scene.add(mesh)
     s.nodeMeshes[n.id] = mesh
+
+    // wireframe shell turning slowly around the core
+    const shellGeo = new THREE.EdgesGeometry(new THREE.IcosahedronGeometry(n.r * 1.22, 1))
+    const shellMat = new THREE.LineBasicMaterial({ color: col, transparent: true, opacity: 0.2, depthWrite: false })
+    const shell = new THREE.LineSegments(shellGeo, shellMat)
+    shell.position.set(x, y, z)
+    s.scene.add(shell)
+    s.nodeShells[n.id] = shell
 
     // glow (additive billboard)
     const glowSize = n.r * (n.kind === 'core' ? 9 : 7)
@@ -445,10 +534,6 @@ function buildNodes(s) {
     ring.rotation.x = Math.PI / 2
     s.scene.add(ring)
     s.nodeRings[n.id] = ring
-
-    const light = new THREE.PointLight(n.color, n.kind === 'core' ? 2.5 : 1.2, n.r * 8)
-    light.position.set(x, y, z)
-    s.scene.add(light)
   })
 }
 
@@ -462,6 +547,50 @@ function buildEdges(s) {
     s.scene.add(line)
     s.edgeMeshes.push({ line, mat, a, b })
   })
+}
+
+// signal packets: two per edge, travelling in opposite directions
+function buildPackets(s) {
+  const count = EDGES.length * 2
+  const pos = new Float32Array(count * 3)
+  const col = new Float32Array(count * 3)
+  const routes = []
+  for (let i = 0; i < count; i++) {
+    const [a, b] = EDGES[i >> 1]
+    const forward = i % 2 === 0
+    const from = new THREE.Vector3(...NODE_MAP[forward ? a : b].pos)
+    const to = new THREE.Vector3(...NODE_MAP[forward ? b : a].pos)
+    const c = new THREE.Color(NEON_COLORS[forward ? a : b])
+    col[i * 3] = c.r
+    col[i * 3 + 1] = c.g
+    col[i * 3 + 2] = c.b
+    routes.push({ from, to, speed: 4 / from.distanceTo(to), offset: Math.random() })
+  }
+  const geo = new THREE.BufferGeometry()
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3))
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 3))
+  const mat = new THREE.PointsMaterial({
+    size: 0.5,
+    map: dotTexture(),
+    vertexColors: true,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  })
+  const points = new THREE.Points(geo, mat)
+  s.scene.add(points)
+  s.packets = { points, routes, tmp: new THREE.Vector3() }
+}
+
+function updatePackets(s, t) {
+  const { points, routes, tmp } = s.packets
+  const attr = points.geometry.attributes.position
+  routes.forEach((r, i) => {
+    const p = (t * r.speed + r.offset) % 1
+    tmp.lerpVectors(r.from, r.to, p)
+    attr.setXYZ(i, tmp.x, tmp.y, tmp.z)
+  })
+  attr.needsUpdate = true
 }
 
 function buildOrbitRings(s) {
@@ -491,7 +620,8 @@ function buildOrbitRings(s) {
       opacity: 0.9,
     })
     const sprite = new THREE.Sprite(spriteMat)
-    const sw = n.r * 1.5
+    // big enough to read from across the graph, small enough not to swamp the node up close
+    const sw = 0.8 + n.r * 0.5
     sprite.scale.set(sw * (LABEL_W / LABEL_H), sw, 1)
     s.scene.add(sprite)
 
@@ -506,13 +636,6 @@ function buildOrbitRings(s) {
       speed: 0.4 + (i * 0.07) % 0.3,
     }
   })
-}
-
-function buildLights(s) {
-  s.scene.add(new THREE.AmbientLight(0x111820, 1.2))
-  const dLight = new THREE.DirectionalLight(0x7CFFB2, 0.4)
-  dLight.position.set(10, 20, 10)
-  s.scene.add(dLight)
 }
 
 function updateEdgeColors(s) {

@@ -9,8 +9,10 @@ import { NODE_MAP } from './data/graph'
 
 const HINT_MS = 8000
 const COMPACT_QUERY = '(max-width: 720px)'
-const PANEL_WIDTH = 440
 const CAMERA_FOV_TAN = Math.tan((70 * Math.PI) / 360)
+
+// mirrors the side panel's width in Panel.module.css: clamp(400px, 32vw, 500px), never wider than the screen
+const panelWidth = () => Math.min(window.innerWidth, Math.max(400, Math.min(500, window.innerWidth * 0.32)))
 
 // How far to turn the camera so the focused node sits in the part of the canvas the panel leaves free.
 function viewBiasFor(panelOpen) {
@@ -21,7 +23,7 @@ function viewBiasFor(panelOpen) {
     return [0, -Math.atan(0.55 * CAMERA_FOV_TAN)]
   }
   // side panel: shift the node left by half the panel width
-  return [-Math.atan((PANEL_WIDTH * CAMERA_FOV_TAN) / h), 0]
+  return [-Math.atan((panelWidth() * CAMERA_FOV_TAN) / h), 0]
 }
 
 export default function App() {
@@ -30,7 +32,7 @@ export default function App() {
   const [entered,     setEntered]     = useState(false)
   const [currentNode, setCurrentNode] = useState('core')
   const [openPanel,   setOpenPanel]   = useState('core')
-  const [panelOpen,   setPanelOpen]   = useState(true)
+  const [panelOpen,   setPanelOpen]   = useState(false)
   const [hoveredNode, setHoveredNode] = useState(null)
   const [flying,      setFlying]      = useState(false)
   const [hintVisible, setHintVisible] = useState(false)
@@ -46,9 +48,13 @@ export default function App() {
     setPanelOpen(true)
   }, [])
 
-  const onInitError = useCallback(() => setWebglFailed(true), [])
+  // without WebGL there is no scene to explore, so the panels are the whole site
+  const onInitError = useCallback(() => {
+    setWebglFailed(true)
+    setPanelOpen(true)
+  }, [])
 
-  const { setLookEnabled, setKey, nudgeLook, setViewBias, getPosition, flyToNode, pick } = useScene({
+  const { setLookEnabled, setIdle, setKey, nudgeLook, setViewBias, getPosition, flyToNode, pick } = useScene({
     canvasRef,
     onArrive,
     onHover: setHoveredNode,
@@ -58,11 +64,18 @@ export default function App() {
 
   const handleExit = useCallback(() => setEntered(false), [])
 
+  // Esc closes an open panel first (leaving the cursor free); with nothing open it leaves the 3D space
+  const handleEscape = useCallback(() => {
+    if (panelOpen) setPanelOpen(false)
+    else setEntered(false)
+  }, [panelOpen])
+
   const { onCanvasClick, capture, captured, captureSupported } = useCamera({
     canvasRef,
     entered,
     lookMode,
     onExit: handleExit,
+    onEscape: handleEscape,
     setKey,
     nudgeLook,
     pick,
@@ -71,6 +84,10 @@ export default function App() {
   useEffect(() => {
     setLookEnabled(lookMode)
   }, [lookMode, setLookEnabled])
+
+  useEffect(() => {
+    setIdle(!entered)
+  }, [entered, setIdle])
 
   // Entering drops the visitor straight into free look, so the intro panel steps aside.
   const handleEnter = useCallback(() => {
@@ -133,17 +150,17 @@ export default function App() {
         onClick={onCanvasClick}
       />
 
-      {/* CRT scanlines over everything; the vignette sits under the UI so it only shades the scene */}
-      <div style={{
-        position: 'fixed', inset: 0, zIndex: 9999, pointerEvents: 'none',
-        background: 'repeating-linear-gradient(to bottom,transparent 0,transparent 2px,rgba(0,0,0,.05) 3px,transparent 4px)',
-      }} />
+      {/* CRT scanlines and vignette sit under the UI, so they shade the scene but never the text */}
       <div style={{
         position: 'fixed', inset: 0, zIndex: 10, pointerEvents: 'none',
         background: 'radial-gradient(ellipse at 50% 50%,transparent 55%,rgba(0,0,0,.72) 100%)',
       }} />
+      <div style={{
+        position: 'fixed', inset: 0, zIndex: 11, pointerEvents: 'none',
+        background: 'repeating-linear-gradient(to bottom,transparent 0,transparent 2px,rgba(0,0,0,.08) 3px,transparent 4px)',
+      }} />
 
-      {showOverlay && <LockOverlay onEnter={handleEnter} />}
+      {showOverlay && <LockOverlay onEnter={handleEnter} onBrowse={() => handleNav('core')} />}
 
       {lookMode && <Crosshair label={crosshairLabel} />}
 

@@ -1,7 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import styles from './HUD.module.css'
-import { NODES } from '../data/graph'
+import { NODES, NEON_COLORS } from '../data/graph'
+import { CONTACT } from '../data/content'
 import { useCssVarHeight } from '../hooks/useCssVarHeight'
+
+const LINKS = [
+  { label: 'GitHub',   href: `https://${CONTACT.github}`,   color: 'var(--sig)' },
+  { label: 'LinkedIn', href: `https://${CONTACT.linkedin}`, color: 'var(--vio)' },
+  { label: 'Email',    href: `mailto:${CONTACT.email}`,     color: 'var(--amb)' },
+]
 
 function Clock() {
   const [now, setNow] = useState(() => new Date())
@@ -47,7 +54,14 @@ function Position({ getPosition }) {
 
 export function HUD({ currentNode, getPosition, onNav }) {
   const ref = useRef(null)
+  const navRef = useRef(null)
   useCssVarHeight(ref, '--hud-h')
+
+  // on narrow screens the nav scrolls sideways; keep the current section in view
+  useEffect(() => {
+    navRef.current?.querySelector('[aria-current="page"]')
+      ?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' })
+  }, [currentNode])
 
   return (
     <header ref={ref} className={styles.hud}>
@@ -84,28 +98,31 @@ export function HUD({ currentNode, getPosition, onNav }) {
 
       {/* row 2 — nav */}
       <div className={styles.row2}>
-        <nav className={styles.nav} aria-label="Sections">
+        <nav ref={navRef} className={styles.nav} aria-label="Sections">
           {NODES.map(({ id }) => (
             <button
               key={id}
               className={`${styles.navBtn} ${id === currentNode ? styles.active : ''}`}
+              style={{ '--nc': NEON_COLORS[id] }}
               aria-current={id === currentNode ? 'page' : undefined}
               onClick={() => onNav(id)}
             >
-              / {id.toUpperCase()}
+              <span className={styles.slash}>/</span>{id.toUpperCase()}
             </button>
           ))}
         </nav>
-        <div className={styles.chips} aria-hidden="true">
-          <span className={styles.chip}>
-            <span className={styles.dot} style={{background:'var(--sig)'}}/>SIGNAL.LOCK
-          </span>
-          <span className={styles.chip} style={{color:'var(--vio)',borderColor:'rgba(184,156,255,.2)'}}>
-            <span className={styles.dot} style={{background:'var(--vio)'}}/>OBSERVER
-          </span>
-          <span className={styles.chip} style={{color:'var(--amb)',borderColor:'rgba(255,199,106,.2)'}}>
-            <span className={styles.dot} style={{background:'var(--amb)'}}/>3D.SPACE
-          </span>
+        <div className={styles.chips}>
+          {LINKS.map(({ label, href, color }) => (
+            <a
+              key={label}
+              className={styles.chip}
+              style={{ '--chip': color }}
+              href={href}
+              {...(href.startsWith('https://') ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
+            >
+              <span className={styles.dot} />{label}<span aria-hidden="true">↗</span>
+            </a>
+          ))}
         </div>
       </div>
     </header>

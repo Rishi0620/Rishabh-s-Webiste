@@ -11,6 +11,12 @@ export const PROFILE = {
   graduation: 'Dec 2026',
   location:   'Tampa, FL · US Eastern',
   status:     'CTO @ Plutus · graduating Dec 2026',
+  // shown as chips on the splash screen
+  highlights: [
+    { text: 'Co-founder & CTO · Plutus',     color: 'sig' },
+    { text: 'SWE Intern · J.P. Morgan 2026', color: 'vio' },
+    { text: 'B.S. CS · USF · Dec 2026',      color: 'amb' },
+  ],
   tagline:    'Backend and infrastructure engineer. I build trading systems, fault-tolerant cloud workflows, and AI agents with hard guardrails.',
   bio:        'Senior at the USF Judy Genshaft Honors College and co-founder/CTO of Plutus Algorithmic Finance, where I run the platform behind 100+ live trading deployments. I spent summer 2026 at J.P. Morgan Chase building payment-triage tooling and an idempotent retry workflow on AWS Step Functions. Before that I shipped an on-device RoBERTa safety classifier for a child-safety iOS app.',
   philosophy: '"build things that matter, ship things that work"',

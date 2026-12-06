@@ -35,7 +35,7 @@ function canCapture(canvas) {
 const toNdcX = (x) => (x / window.innerWidth) * 2 - 1
 const toNdcY = (y) => -(y / window.innerHeight) * 2 + 1
 
-export function useCamera({ canvasRef, entered, lookMode, onExit, setKey, nudgeLook, pick }) {
+export function useCamera({ canvasRef, entered, lookMode, onExit, onEscape, setKey, nudgeLook, pick }) {
   const [captured, setCaptured] = useState(false)
   const [captureSupported, setCaptureSupported] = useState(false)
   const lastTap = useRef(0)
@@ -43,6 +43,8 @@ export function useCamera({ canvasRef, entered, lookMode, onExit, setKey, nudgeL
   const expectRelease = useRef(false)
   const onExitRef = useRef(onExit)
   onExitRef.current = onExit
+  const onEscapeRef = useRef(onEscape)
+  onEscapeRef.current = onEscape
   const lookModeRef = useRef(lookMode)
   lookModeRef.current = lookMode
 
@@ -119,7 +121,7 @@ export function useCamera({ canvasRef, entered, lookMode, onExit, setKey, nudgeL
       const k = e.key.toLowerCase()
       if (MOVE_KEYS[k]) setKey(MOVE_KEYS[k], true)
       // only reaches us when the cursor isn't captured; a captured Esc arrives as a lock change
-      if (k === 'escape' && entered) onExitRef.current?.()
+      if (k === 'escape' && entered) onEscapeRef.current?.()
     }
     // key-up always clears, so a key can't stick when focus moves into the console mid-press
     const up = (e) => {

@@ -1,5 +1,5 @@
 import styles from './Panel.module.css'
-import { NODES } from '../data/graph'
+import { NODES, NEON_COLORS } from '../data/graph'
 import { PROJECTS, EXPERIENCE, SKILLS, CONTACT, AVAILABILITY, ARCHIVE, PROFILE } from '../data/content'
 
 const COLORS = { sig: 'var(--sig)', vio: 'var(--vio)', amb: 'var(--amb)' }
@@ -202,9 +202,9 @@ function CoreContent({ onNav }) {
       <div className={styles.section}>
         <SectionLabel>Navigate</SectionLabel>
         {NODES.filter(n => n.id !== 'core').map(({ id }) => (
-          <button key={id} className={styles.navBtn} onClick={() => onNav(id)}>
-            <span>{id}</span>
-            <span>→</span>
+          <button key={id} className={styles.navBtn} style={{ '--nc': NEON_COLORS[id] }} onClick={() => onNav(id)}>
+            <span><span className={styles.navDot} />{id}</span>
+            <span aria-hidden="true">→</span>
           </button>
         ))}
       </div>
@@ -400,23 +400,41 @@ const CONTENT_MAP = {
   archive:    ArchiveContent,
 }
 
+const ORDER = NODES.map(n => n.id)
+
 export function Panel({ nodeId, onClose, onNav, notice }) {
   const meta = PANEL_META[nodeId]
   const Content = CONTENT_MAP[nodeId]
   if (!meta || !Content) return null
+  const i = ORDER.indexOf(nodeId)
+  const prev = ORDER[(i - 1 + ORDER.length) % ORDER.length]
+  const next = ORDER[(i + 1) % ORDER.length]
   return (
-    <aside className={styles.panel} aria-label={meta.title}>
+    <aside className={styles.panel} aria-label={meta.title} style={{ '--nc': NEON_COLORS[nodeId] }}>
       <div className={styles.panelHeader}>
         <div>
-          <div className={styles.panelKicker}>{meta.kicker}</div>
+          <div className={styles.panelKicker}>
+            <span className={styles.kickerDot} />{meta.kicker}
+          </div>
           <h2 className={styles.panelTitle}>{meta.title}</h2>
         </div>
-        <button className={styles.closeBtn} onClick={onClose}>✕ CLOSE</button>
+        <button className={styles.closeBtn} onClick={onClose} aria-label="Close panel">
+          <span aria-hidden="true">✕</span> Close <kbd className={styles.closeKey}>Esc</kbd>
+        </button>
       </div>
       {/* keyed so each section starts scrolled to the top and replays its entry animations */}
       <div key={nodeId} className={styles.panelBody}>
         {notice && <p className={styles.notice}>{notice}</p>}
         <Content onNav={onNav} />
+      </div>
+      <div className={styles.panelFooter}>
+        <button className={styles.stepBtn} onClick={() => onNav(prev)}>
+          <span aria-hidden="true">←</span> {prev}
+        </button>
+        <span className={styles.stepCount}>{String(i + 1).padStart(2, '0')} / {String(ORDER.length).padStart(2, '0')}</span>
+        <button className={styles.stepBtn} onClick={() => onNav(next)}>
+          {next} <span aria-hidden="true">→</span>
+        </button>
       </div>
     </aside>
   )

@@ -1,22 +1,55 @@
 import styles from './LockOverlay.module.css'
 import { PROFILE } from '../data/content'
 
-export function LockOverlay({ onEnter }) {
+const CHIP_COLORS = { sig: 'var(--sig)', vio: 'var(--vio)', amb: 'var(--amb)' }
+
+export function LockOverlay({ onEnter, onBrowse }) {
+  const act = (fn) => (e) => {
+    e.stopPropagation()
+    fn()
+  }
   return (
     <div className={styles.overlay} onClick={onEnter}>
-      <div className={styles.title}>UserOS 1.0</div>
-      <div className={styles.sub}>{PROFILE.name} · Software Engineer</div>
-      <button className={styles.btn} autoFocus>ENTER SYSTEM</button>
-      <div className={`${styles.keys} ${styles.mouseOnly}`}>
-        <span><kbd>W A S D</kbd> move</span>
-        <span><kbd>Mouse</kbd> look</span>
-        <span><kbd>Click</kbd> node to open</span>
-        <span><kbd>ESC</kbd> release cursor</span>
-      </div>
-      <div className={`${styles.keys} ${styles.touchOnly}`}>
-        <span><kbd>Drag</kbd> look</span>
-        <span><kbd>Tap</kbd> node to open</span>
-        <span>or use the menu above</span>
+      <div className={styles.card}>
+        <span className={`${styles.corner} ${styles.tl}`} />
+        <span className={`${styles.corner} ${styles.tr}`} />
+        <span className={`${styles.corner} ${styles.bl}`} />
+        <span className={`${styles.corner} ${styles.br}`} />
+
+        <div className={styles.kicker}>
+          <span className={styles.kickerDot} />
+          UserOS 1.0 · system ready
+        </div>
+        <h1 className={styles.title}>{PROFILE.name}</h1>
+        <div className={styles.sub}>Software Engineer · Backend, Infra &amp; Applied AI</div>
+        <p className={styles.tagline}>{PROFILE.tagline}</p>
+
+        <ul className={styles.chips}>
+          {PROFILE.highlights.map(({ text, color }) => (
+            <li key={text} className={styles.chip} style={{ '--chip': CHIP_COLORS[color] }}>{text}</li>
+          ))}
+        </ul>
+
+        <div className={styles.actions}>
+          <button className={styles.btn} onClick={act(onEnter)} autoFocus>
+            Enter system <span aria-hidden="true">→</span>
+          </button>
+          <button className={styles.btnGhost} onClick={act(onBrowse)}>
+            Skip to portfolio
+          </button>
+        </div>
+
+        <div className={`${styles.keys} ${styles.mouseOnly}`}>
+          <span><kbd>W A S D</kbd> move</span>
+          <span><kbd>Mouse</kbd> look</span>
+          <span><kbd>Click</kbd> node to open</span>
+          <span><kbd>ESC</kbd> release cursor</span>
+        </div>
+        <div className={`${styles.keys} ${styles.touchOnly}`}>
+          <span><kbd>Drag</kbd> look</span>
+          <span><kbd>Tap</kbd> node to open</span>
+          <span>or use the menu above</span>
+        </div>
       </div>
     </div>
   )

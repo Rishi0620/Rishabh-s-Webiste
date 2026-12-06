@@ -247,8 +247,8 @@ export function Console({ onGoto }) {
         <div className={styles.tabLeft}>
           <span className={styles.onDot}>●</span>
           tty/0 · UserOS 1.0
-          <span className={styles.sep}>|</span>
-          <span>{lines.length} lines</span>
+          <span className={`${styles.sep} ${styles.lineCount}`}>|</span>
+          <span className={styles.lineCount}>{lines.length} lines</span>
         </div>
         <div className={styles.tabRight}>
           <button className={styles.tabBtn} onClick={() => setOpen(o => !o)} aria-expanded={open}>
