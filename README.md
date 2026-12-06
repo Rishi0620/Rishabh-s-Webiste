@@ -67,6 +67,10 @@ src/
 │   ├── terrain.js      Walkable ground for each kind of world, levelled plazas for beacons
 │   ├── materials.js    Ground detail and photo ground, water, lava, beacon beams, weather particles
 │   ├── assets.js       Fetches a world's Blender models and textures, when it has them
+│   ├── surfaceSky.js   The sky from the ground: physical scattering, clouds, and the light it casts
+│   ├── grass.js        HALCYON's meadow: blades in tufts round the walker, wind, light through leaves
+│   ├── pebbles.js      Loose stones round the walker on the rocky worlds
+│   ├── post.js         After the render: ambient occlusion, haze and sun shafts, lens
 │   └── surface.js      A world's surface: sky, light, ground, scenery, landing pad, beacons
 │
 ├── hooks/
@@ -171,10 +175,19 @@ clear             clear the buffer
 
 ## Rendering notes
 
-- One `WebGLRenderer` with an `EffectComposer` (render → bloom → ACES tone mapping). Shader colours
+- One `WebGLRenderer` with an `EffectComposer` (`engine/post.js`): a multisampled HDR render with
+  depth → ground-truth ambient occlusion → aerial perspective and sun shafts from the depth buffer →
+  bloom → ACES tone mapping → lens (vignetting, a touch of chromatic fringe, grain). Shader colours
   are linear HDR; anything brighter than the bloom threshold (the star, lava, beacons) glows.
+- On the ground the sky is physical (`engine/surfaceSky.js`): Rayleigh and Mie single scattering
+  through an Earth-scale atmosphere tinted per world, with drifting clouds. The same sky sets the
+  sun's colour at every hour, lights the scene through a cube map it rebakes as you walk, and
+  hazes distant ground through the post pass. HALCYON grows a wind-blown meadow of single blades
+  (`engine/grass.js`) that glows when backlit, and the rocky worlds scatter Blender-made pebbles
+  round your feet (`engine/pebbles.js`). Both are made only near the walker and only on desktop.
 - Phones and narrow screens get a lighter build: fewer stars and asteroids, coarser planets and
-  terrain, smaller shadow maps and a lower pixel ratio.
+  terrain, smaller shadow maps, a lower pixel ratio, and the old gradient sky with no grass,
+  pebbles or ambient occlusion.
 - Without WebGL the site falls back to the panels alone.
 - A world's assets (`engine/assets.js`) start downloading when you set off to land, and replace the
   procedural ground, rocks, trees, console and beacons once they arrive, usually during the descent.
@@ -201,6 +214,7 @@ Every world's ground level is built with Blender, driven headless from `blender/
 | `<world>/rock.glb` | A Poly Haven boulder photoscan, decimated and graded to the world (`rock.py`) |
 | `<world>/ground-*.webp` | Three Poly Haven ground scans per world (`textures.py`), projected from three sides in `materials.js` |
 | `cryo/spires.glb` | Penitentes: blades of wind-sculpted ice (`ice.py`) |
+| `<world>/pebble.glb` | The same scans as the rocks, cut down to 90 triangles (`rock.py` with `TRIS=90 TEX=128`), on ARES, PYRA, SELENE and KHEPRI |
 
 `worlds.py` lists which scans each world uses and how each is colour-graded.
 

@@ -94,6 +94,8 @@ const GROUND_RULES = {
     // the seabed and the snow
     own: 'max(smoothstep(0.35, -1.2, gh), smoothstep(13.0, 15.0, gh + gWobble * 2.0))',
     dust: 0,
+    // the soil under the meadow (grass.js grows on it): dead thatch and moss between the blades
+    meadow: 'w_base * smoothstep(1.3, 2.3, gh) * (1.0 - smoothstep(8.0, 10.5, gh))',
   },
   mars: {
     tile: { base: 5, low: 7, steep: 9 },
@@ -184,6 +186,7 @@ export function groundMaterial({ ground, R, type }) {
         groundN = normalize(groundN + gn * 1e-3);
         // large, soft patches of lighter and darker ground, so the tiling doesn't show
         albedo *= 0.82 + 0.36 * (fbm(vGroundPos * 0.035, 3) * 0.5 + 0.5);
+        ${rule.meadow ? `albedo = mix(albedo, albedo * vec3(0.55, 0.78, 0.32), clamp(${rule.meadow}, 0.0, 1.0) * 0.75);` : ''}
         float own = clamp(${rule.own}, 0.0, 1.0);
         diffuseColor.rgb *= mix(albedo, vColor, own);
         groundN = normalize(mix(groundN, gn, own));`)

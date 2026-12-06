@@ -3,8 +3,12 @@ import { BODIES, TYPES, orbitPosition, surfaceRadius } from '../data/system'
 import { createHeightField, withPlazas, buildTerrain, slopeAt } from './terrain'
 import { createPlanet, createRing } from './bodies'
 import { createStars } from './sky'
+import { createSurfaceSky } from './surfaceSky'
+import { AIR } from './air'
 import { withSurfaceDetail, groundMaterial, dustedRock, waterMaterial, lavaMaterial, beamMaterial, createWeather } from './materials'
 import { loadWorldAssets } from './assets'
+import { createGrass, withFoliage } from './grass'
+import { createPebbles } from './pebbles'
 import { createNoise3D, mulberry32 } from './noise'
 
 // ── A world's surface ─────────────────────────────────────────────────────────
@@ -255,6 +259,10 @@ export function buildSurface({ renderer, body, stations, accent, nebula, starGeo
   }
 
   // ── sky ───────────────────────────────────────────────────────────────────
+  // desktop: the world's air, marched per pixel (surfaceSky.js); phones: a painted gradient
+  const groundTint = new THREE.Color(type.sea === 'lava' ? '#ff5a20' : type.palette[1])
+  const physical = !low
+  const air = physical ? createSurfaceSky({ type: body.type, sunDir, up: spawnN, R, nebula, renderer }) : null
   const skyUniforms = {
     uSunDir: { value: sunDir },
     uUp: { value: spawnN.clone() },
@@ -265,7 +273,7 @@ export function buildSurface({ renderer, body, stations, accent, nebula, starGeo
     uSunDisc: { value: 1 },
     uNebula: { value: nebula.texture },
   }
-  const skyDome = new THREE.Mesh(
+  const skyDome = air ? air.dome : new THREE.Mesh(
     new THREE.SphereGeometry(2400, 64, 32),
     new THREE.ShaderMaterial({ uniforms: skyUniforms, vertexShader: skyVertex, fragmentShader: skyFragment, side: THREE.BackSide, depthWrite: false })
   )
@@ -278,27 +286,54 @@ export function buildSurface({ renderer, body, stations, accent, nebula, starGeo
   stars.material.uniforms.uTwinkle.value = Math.min(1, sky.density)
   scene.add(stars)
 
-  // reflections: the landing site's own sky, so metal and water mirror the right colours
-  const pmrem = new THREE.PMREMGenerator(renderer)
-  const envScene = new THREE.Scene()
-  const envSky = new THREE.Mesh(
-    new THREE.SphereGeometry(100, 48, 24),
-    new THREE.ShaderMaterial({
-      uniforms: { ...skyUniforms, uUp: { value: spawnN.clone() }, uSunDisc: { value: 0 } },
-      vertexShader: skyVertex,
-      fragmentShader: skyFragment,
-      side: THREE.BackSide,
-      depthWrite: false,
-    })
-  )
-  envScene.add(envSky)
-  const envTarget = pmrem.fromScene(envScene, 0.02, 0.1, 1000)
-  envSky.geometry.dispose()
-  envSky.material.dispose()
-  pmrem.dispose()
-  scene.environment = envTarget.texture
+  // reflections and ambient light: the landing site's own sky, so metal, water and shade take its colours
+  let envTarget = null
+  // what the ground below the horizon sends back up: its colour, lit by the sun and the sky
+  const bounce = new THREE.Color()
+  const groundBounce = (sunH, sunCol) => bounce.copy(groundTint).convertSRGBToLinear()
+    .multiplyScalar(0.06).multiply(new THREE.Color(sunCol).multiplyScalar(Math.max(sunH, 0) * 3.1 / Math.PI + 0.25))
+  if (air) {
+    const sunH0 = spawnN.dot(sunDir)
+    scene.environment = air.environment(spawnN, groundBounce(sunH0, air.sunColor(sunH0)))
+  } else {
+    const pmrem = new THREE.PMREMGenerator(renderer)
+    const envScene = new THREE.Scene()
+    const envSky = new THREE.Mesh(
+      new THREE.SphereGeometry(100, 48, 24),
+      new THREE.ShaderMaterial({
+        uniforms: { ...skyUniforms, uUp: { value: spawnN.clone() }, uSunDisc: { value: 0 } },
+        vertexShader: skyVertex,
+        fragmentShader: skyFragment,
+        side: THREE.BackSide,
+        depthWrite: false,
+      })
+    )
+    envScene.add(envSky)
+    envTarget = pmrem.fromScene(envScene, 0.02, 0.1, 1000)
+    envSky.geometry.dispose()
+    envSky.material.dispose()
+    pmrem.dispose()
+    scene.environment = envTarget.texture
+  }
 
-  if (type.fog > 0) scene.fog = new THREE.FogExp2(new THREE.Color(sky.horizon), type.fog)
+  // haze: on desktop the post pass fades distant ground into the sky behind it (post.js)
+  if (type.fog > 0 && !air) scene.fog = new THREE.FogExp2(new THREE.Color(sky.horizon), type.fog)
+  const airParams = AIR[body.type]
+  const atmosphere = air ? {
+    sky: air.cube,
+    // per colour, distant things go blue in clear air and the colour of the dust in dusty air
+    ext: airParams
+      ? new THREE.Vector3(...[0, 1, 2].map(i => airParams.tauR[i] + airParams.tauM[i] * (1 - airParams.ssa[i] * airParams.g ** 2)))
+        .multiplyScalar(0.45 * type.fog / (airParams.tauR[1] + airParams.tauM[1] * (1 - airParams.ssa[1] * airParams.g ** 2)))
+      : new THREE.Vector3(),
+    haze: type.fog > 0 ? 1 : 0,
+    sunDir,
+    sunColor: new THREE.Color(),
+    mieG: airParams?.g ?? 0.76,
+    mieK: { ocean: 0.08, mars: 0.12, volcanic: 0.12, ice: 0.06, desert: 0.1 }[body.type] ?? 0,
+    shafts: { ocean: 0.2, mars: 0.16, volcanic: 0.2, ice: 0.12, desert: 0.16 }[body.type] ?? 0,
+    ao: 0.85,
+  } : null
 
   // other worlds where they really are, drawn larger than life
   const skyBodies = []
@@ -343,7 +378,6 @@ export function buildSurface({ renderer, body, stations, accent, nebula, starGeo
   sunLight.shadow.normalBias = 0.05
   scene.add(sunLight, sunLight.target)
 
-  const groundTint = new THREE.Color(type.sea === 'lava' ? '#ff5a20' : type.palette[1])
   const hemi = new THREE.HemisphereLight(new THREE.Color(sky.zenith), groundTint, 0.3)
   scene.add(hemi)
 
@@ -373,12 +407,14 @@ export function buildSurface({ renderer, body, stations, accent, nebula, starGeo
   const sites = [{ n: spawnN, r: 8 }, { n: padN, r: 9 }, ...siteDirs.map(n => ({ n, r: 7 }))]
   // trails: the way from the landing site to every beacon, and between neighbouring beacons, stays clear
   const trail = []
+  const trailSegments = []
   const lay = (a, b) => {
     const ang = Math.acos(Math.min(1, a.dot(b)))
     const steps = Math.ceil((ang * R) / 2)
     for (let k = 0; k <= steps; k++) {
       const t = k / steps
       trail.push(a.clone().multiplyScalar(Math.sin((1 - t) * ang)).addScaledVector(b, Math.sin(t * ang)).divideScalar(Math.sin(ang)))
+      if (k > 0) trailSegments.push([trail[trail.length - 2], trail[trail.length - 1]])
     }
   }
   siteDirs.forEach((n, i) => {
@@ -510,6 +546,21 @@ export function buildSurface({ renderer, body, stations, accent, nebula, starGeo
     scene.add(crystals)
     spires = { mesh: crystals, spots }
   }
+
+  // a meadow on the ocean world: grass wherever the ground is grassy (see GROUND_RULES.ocean)
+  const grass = body.type === 'ocean' && !low ? createGrass({
+    R,
+    height: (n) => height(n.x, n.y, n.z),
+    seed: body.seed,
+    growth: (n, h, slope) => {
+      const tilt = 1 - 1 / Math.sqrt(1 + slope * slope)
+      return smooth(1.3, 2.3, h) * (1 - smooth(0.08, 0.2, tilt)) * (1 - smooth(8, 10.5, h))
+    },
+    paths: trailSegments,
+    clearings: [{ n: padN, r: 6 }, ...siteDirs.map(n => ({ n, r: 3.8 }))],
+  }) : null
+  if (grass) scene.add(grass.mesh)
+  let pebbles = null // the rocky worlds' loose stones, once their model arrives (see applyAssets)
 
   const weatherKind = { ice: 'snow', mars: 'dust', desert: 'dust', volcanic: 'embers' }[body.type]
   const weather = weatherKind ? createWeather({ kind: weatherKind, count: low ? 700 : 1600, pixelRatio }) : null
@@ -696,35 +747,50 @@ export function buildSurface({ renderer, body, stations, accent, nebula, starGeo
     const sunH = up.dot(sunDir)
     const day = smooth(-0.22, 0.16, sunH)
     const lowSun = 1 - smooth(0, 0.5, Math.abs(sunH + 0.04))
-    const air = sky.density
+    const density = sky.density
 
     skyUniforms.uUp.value.copy(up)
+    air?.update(t, up)
     skyDome.position.copy(camera.position)
     stars.position.copy(camera.position)
     stars.material.uniforms.uTime.value = t
     // airless: the stars stay, dimmed by the glare of the sunlit ground
-    stars.material.uniforms.uOpacity.value = 1 - day * Math.max(0.6, Math.min(1, air * 1.1))
+    stars.material.uniforms.uOpacity.value = 1 - day * Math.max(0.6, Math.min(1, density * 1.1))
 
     if (scene.fog) scene.fog.color.copy(fogNight).lerp(fogDay, day).lerp(sunset, lowSun * day * 0.25)
 
-    const sunUp = smooth(-0.05, 0.1, sunH)
-    sunLight.intensity = 3.1 * sunUp
-    sunLight.color.copy(white).lerp(sunset, lowSun * 0.35 * air)
     sunLight.position.copy(camera.position).addScaledVector(sunDir, 120)
     sunLight.target.position.copy(camera.position)
-    hemi.intensity = 0.08 + 0.3 * day
-    hemi.color.copy(zenith).lerp(white, 0.35)
-    scene.environmentIntensity = 0.12 + 0.88 * day
+    if (air) {
+      // sunlight is what is left after crossing the air; the sky's cube map does the rest
+      const sunCol = air.sunColor(sunH)
+      sunLight.intensity = 3.1
+      sunLight.color.copy(sunCol)
+      atmosphere.sunColor.copy(sunCol).multiplyScalar(3.1)
+      hemi.intensity = 0
+      scene.environmentIntensity = 1
+      const env = air.environment(up, groundBounce(sunH, sunCol))
+      if (env) scene.environment = env
+    } else {
+      const sunUp = smooth(-0.05, 0.1, sunH)
+      sunLight.intensity = 3.1 * sunUp
+      sunLight.color.copy(white).lerp(sunset, lowSun * 0.35 * density)
+      hemi.intensity = 0.08 + 0.3 * day
+      hemi.color.copy(zenith).lerp(white, 0.35)
+      scene.environmentIntensity = 0.12 + 0.88 * day
+    }
 
     if (water) {
       water.time.value = t
       water.material.emissive.copy(fogDay).multiplyScalar(0.18 * day)
     }
     if (lava) lava.uniforms.uTime.value = t
+    grass?.update(t, camera)
+    pebbles?.update(camera)
 
-    veil.set(fogDay.r, fogDay.g, fogDay.b, Math.min(0.82, day * air * 0.75))
+    veil.set(fogDay.r, fogDay.g, fogDay.b, Math.min(0.82, day * density * 0.75))
     for (const sb of skyBodies) sb.planet.update(t, dt, sb.sunPos, veil, camera)
-    if (ownRing) ownRing.material.uniforms.uVeil.value.set(fogDay.r, fogDay.g, fogDay.b, day * air * 0.2)
+    if (ownRing) ownRing.material.uniforms.uVeil.value.set(fogDay.r, fogDay.g, fogDay.b, day * density * 0.2)
 
     // weather drifts in world space while the box follows the player
     if (weather) {
@@ -821,6 +887,22 @@ export function buildSurface({ renderer, body, stations, accent, nebula, starGeo
     rocks.material = dustedRock(rock.material, { type: body.type, ground })
     rocks.boundingSphere = null
 
+    // loose stones round your feet on the rocky worlds
+    if (models.pebble) {
+      const stone = meshesOf(models.pebble)[0]
+      const bare = [{ n: padN, r: 6.5 }, ...siteDirs.map(n => ({ n, r: 4 }))]
+      pebbles = createPebbles({
+        R,
+        height: (n) => height(n.x, n.y, n.z),
+        accept: (n, h) => dry(h, 0.15) && bare.every(c => c.n.distanceTo(n) * R > c.r),
+        geometry: stone.geometry,
+        material: dustedRock(stone.material, { type: body.type, ground }),
+        seed: body.seed,
+        density: body.type === 'moon' ? 1.8 : 1.3,
+      })
+      scene.add(pebbles.mesh)
+    }
+
     if (forest) {
       const parts = meshesOf(models.tree)
       const needles = parts.find(m => m.material.name === 'needles')
@@ -828,7 +910,7 @@ export function buildSurface({ renderer, body, stations, accent, nebula, starGeo
       forest.canopy.material.dispose()
       forest.trunks.material.dispose()
       forest.canopy.geometry = needles.geometry
-      forest.canopy.material = needles.material
+      forest.canopy.material = grass ? withFoliage(needles.material, grass.wind) : needles.material
       forest.trunks.geometry = bark.geometry
       forest.trunks.material = bark.material
       forest.canopy.boundingSphere = forest.trunks.boundingSphere = null
@@ -894,7 +976,10 @@ export function buildSurface({ renderer, body, stations, accent, nebula, starGeo
     new Set(disposables).forEach(g => { if (!g.userData.keep) g.dispose() })
     pylonEdges.dispose()
     sunLight.dispose()
-    envTarget.dispose()
+    envTarget?.dispose()
+    air?.dispose()
+    grass?.dispose()
+    pebbles?.dispose()
   }
 
   return {
@@ -914,6 +999,8 @@ export function buildSurface({ renderer, body, stations, accent, nebula, starGeo
     sea,
     gravity: type.gravity,
     pickables,
+    // the air's effect on the picture, for post.js (null on the lighter build)
+    atmosphere,
     update,
     dispose,
   }

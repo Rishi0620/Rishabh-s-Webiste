@@ -8,8 +8,9 @@ import * as THREE from 'three'
 // where each kind of world's assets live; the console and beacons are shared by every world
 const WORLD_DIRS = { ocean: 'halcyon', mars: 'ares', volcanic: 'pyra', ice: 'cryo', moon: 'selene', desert: 'khepri' }
 const COMMON = '/worlds/common/'
-// models only some worlds have: HALCYON's firs, CRYO's ice spires
-const EXTRAS = { ocean: { tree: 'fir.glb' }, ice: { spires: 'spires.glb' } }
+// models only some worlds have: HALCYON's firs, CRYO's ice spires, the rocky worlds' pebbles
+const PEBBLE = { pebble: 'pebble.glb' }
+const EXTRAS = { ocean: { tree: 'fir.glb' }, ice: { spires: 'spires.glb' }, mars: PEBBLE, volcanic: PEBBLE, moon: PEBBLE, desert: PEBBLE }
 const LAYERS = ['base', 'low', 'steep']
 
 export function assetsEnabled(quality) {
