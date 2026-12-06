@@ -55,6 +55,186 @@ export function withSurfaceDetail(material, { bump = 0.35, freq = 1.2, colorVar 
   return material
 }
 
+// Photo-scanned ground for a world with assets, projected from three sides in world space because
+// the terrain has no UVs. Each world has three scans: base (most of the land), low (beaches, dust
+// pooled in hollows, dunes, rubble by the lava) and steep (cliffs, outcrops, glacier ice). Which one
+// shows follows the world's landforms, much as its vertex colours do in terrain.js.
+const TRIPLANAR = /* glsl */ `
+vec3 triWeights(vec3 n) {
+  vec3 w = pow(abs(n), vec3(4.0));
+  return w / (w.x + w.y + w.z);
+}
+vec3 triColor(sampler2D t, vec3 p, vec3 w) {
+  return texture2D(t, p.zy).rgb * w.x + texture2D(t, p.xz).rgb * w.y + texture2D(t, p.xy).rgb * w.z;
+}
+// whiteout-blended normal maps (Ben Golus), returned in world space
+vec3 triNormal(sampler2D t, vec3 p, vec3 n, vec3 w) {
+  vec3 tx = texture2D(t, p.zy).xyz * 2.0 - 1.0;
+  vec3 ty = texture2D(t, p.xz).xyz * 2.0 - 1.0;
+  vec3 tz = texture2D(t, p.xy).xyz * 2.0 - 1.0;
+  vec3 s = sign(n);
+  tx.z *= s.x; ty.z *= s.y; tz.z *= s.z;
+  tx = vec3(tx.xy + n.zy, abs(tx.z) * n.x);
+  ty = vec3(ty.xy + n.xz, abs(ty.z) * n.y);
+  tz = vec3(tz.xy + n.xy, abs(tz.z) * n.z);
+  return normalize(tx.zyx * w.x + ty.xzy * w.y + tz.xyz * w.z);
+}
+`
+
+// Per world: metres one copy of each scan covers, its roughness, GLSL for where the low and steep
+// ground is (from gh: height above the datum, gSlope: 0 flat to 1 vertical, gWobble: noise to fray
+// the edges), where the world's own vertex colours stay instead, and how much of the base ground
+// settles on top of boulders.
+const GROUND_RULES = {
+  ocean: {
+    tile: { base: 7, low: 6, steep: 9 },
+    rough: { base: 0.93, low: 0.82, steep: 0.9 },
+    low: 'smoothstep(1.9, 0.9, gh + gWobble * 0.6)',
+    steep: 'smoothstep(0.17, 0.36, gSlope + gWobble * 0.06) + smoothstep(9.0, 12.5, gh + gWobble * 2.0)',
+    // the seabed and the snow
+    own: 'max(smoothstep(0.35, -1.2, gh), smoothstep(13.0, 15.0, gh + gWobble * 2.0))',
+    dust: 0,
+  },
+  mars: {
+    tile: { base: 5, low: 7, steep: 9 },
+    rough: { base: 0.95, low: 0.97, steep: 0.9 },
+    low: 'smoothstep(-1.2, -3.5, gh + gWobble * 1.5)',
+    steep: 'smoothstep(0.15, 0.36, gSlope + gWobble * 0.05)',
+    own: '0.0',
+    dust: 0.8,
+  },
+  volcanic: {
+    tile: { base: 6, low: 4, steep: 8 },
+    rough: { base: 0.88, low: 0.95, steep: 0.84 },
+    low: 'smoothstep(-0.3, -1.3, gh + gWobble * 0.5)',
+    steep: 'smoothstep(0.12, 0.32, gSlope + gWobble * 0.05) + smoothstep(7.0, 11.0, gh + gWobble * 2.0)',
+    own: '0.0',
+    dust: 0.3,
+  },
+  ice: {
+    tile: { base: 6, low: 5, steep: 14 },
+    rough: { base: 0.78, low: 0.9, steep: 0.16 },
+    low: 'smoothstep(-0.5, -1.8, gh + gWobble * 0.4)',
+    steep: 'smoothstep(0.14, 0.34, gSlope + gWobble * 0.05)',
+    own: '0.0',
+    dust: 1.0,
+  },
+  moon: {
+    tile: { base: 4, low: 4, steep: 6 },
+    rough: { base: 0.97, low: 0.98, steep: 0.94 },
+    low: 'smoothstep(-1.0, -2.6, gh + gWobble * 0.5)',
+    steep: 'smoothstep(0.2, 0.45, gSlope + gWobble * 0.05)',
+    own: '0.0',
+    dust: 0.85,
+  },
+  desert: {
+    tile: { base: 5, low: 9, steep: 8 },
+    rough: { base: 0.94, low: 0.9, steep: 0.88 },
+    low: 'smoothstep(-0.4, -1.8, gh + gWobble * 0.8)',
+    steep: 'smoothstep(0.2, 0.42, gSlope + gWobble * 0.05) + smoothstep(5.5, 7.0, gh + gWobble * 1.5)',
+    own: '0.0',
+    dust: 0.7,
+  },
+}
+const LAYERS = ['base', 'low', 'steep']
+
+export function groundMaterial({ ground, R, type }) {
+  const rule = GROUND_RULES[type]
+  const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0 })
+  const w = k => `w_${k}`
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uRadius = { value: R }
+    for (const k of LAYERS) {
+      shader.uniforms[`uCol_${k}`] = { value: ground[k].color }
+      shader.uniforms[`uNor_${k}`] = { value: ground[k].normal }
+    }
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vGroundPos;\nvarying vec3 vGroundNormal;')
+      .replace('#include <project_vertex>', `#include <project_vertex>
+        vGroundPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+        vGroundNormal = normalize(mat3(modelMatrix) * objectNormal);`)
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>
+        varying vec3 vGroundPos;
+        varying vec3 vGroundNormal;
+        uniform float uRadius;
+        ${LAYERS.map(k => `uniform sampler2D uCol_${k};\nuniform sampler2D uNor_${k};`).join('\n')}
+        vec3 groundN;
+        float w_base, w_low, w_steep;
+        ${GLSL_NOISE}
+        ${TRIPLANAR}`)
+      .replace('#include <color_fragment>', `
+        vec3 gn = normalize(vGroundNormal);
+        vec3 gUp = normalize(vGroundPos);
+        float gh = length(vGroundPos) - uRadius;
+        float gSlope = 1.0 - dot(gn, gUp);
+        float gWobble = fbm(vGroundPos * 0.12, 2);
+        w_low = clamp(${rule.low}, 0.0, 1.0);
+        w_steep = clamp(${rule.steep}, 0.0, 1.0);
+        w_base = (1.0 - w_low) * (1.0 - w_steep);
+        w_low *= 1.0 - w_steep;
+        vec3 tw = triWeights(gn);
+        vec3 albedo = vec3(0.0);
+        groundN = vec3(0.0);
+        ${LAYERS.map(k => `if (${w(k)} > 0.002) {
+          vec3 p = vGroundPos / ${rule.tile[k].toFixed(1)};
+          albedo += triColor(uCol_${k}, p, tw) * ${w(k)};
+          groundN += triNormal(uNor_${k}, p, gn, tw) * ${w(k)};
+        }`).join('\n')}
+        groundN = normalize(groundN + gn * 1e-3);
+        // large, soft patches of lighter and darker ground, so the tiling doesn't show
+        albedo *= 0.82 + 0.36 * (fbm(vGroundPos * 0.035, 3) * 0.5 + 0.5);
+        float own = clamp(${rule.own}, 0.0, 1.0);
+        diffuseColor.rgb *= mix(albedo, vColor, own);
+        groundN = normalize(mix(groundN, gn, own));`)
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+        roughnessFactor = ${LAYERS.map(k => `${w(k)} * ${rule.rough[k].toFixed(2)}`).join(' + ')};`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+        normal = normalize((viewMatrix * vec4(groundN, 0.0)).xyz);`)
+  }
+  material.customProgramCacheKey = () => `ground-photo-${type}`
+  return material
+}
+
+// Boulders with the world's ground settled on their tops: dust on Mars and the Moon, sand in the
+// desert, ash by the volcanoes, snow on the ice. Up is away from the planet's centre.
+export function dustedRock(material, { type, ground }) {
+  const rule = GROUND_RULES[type]
+  if (!rule?.dust || material.userData.dusted) return material
+  material.userData.dusted = true
+  const tile = rule.tile.base.toFixed(1)
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uDust = { value: ground.base.color }
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vDustPos;\nvarying vec3 vDustNormal;')
+      .replace('#include <project_vertex>', `#include <project_vertex>
+        #ifdef USE_INSTANCING
+          vDustPos = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;
+          vDustNormal = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * objectNormal);
+        #else
+          vDustPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+          vDustNormal = normalize(mat3(modelMatrix) * objectNormal);
+        #endif`)
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>
+        varying vec3 vDustPos;
+        varying vec3 vDustNormal;
+        uniform sampler2D uDust;
+        float dustMask;
+        ${GLSL_NOISE}
+        ${TRIPLANAR}`)
+      .replace('#include <map_fragment>', `#include <map_fragment>
+        vec3 dn = normalize(vDustNormal);
+        float dUp = dot(dn, normalize(vDustPos));
+        dustMask = smoothstep(0.35, 0.85, dUp + snoise(vDustPos * 1.7) * 0.25) * ${rule.dust.toFixed(2)};
+        diffuseColor.rgb = mix(diffuseColor.rgb, triColor(uDust, vDustPos / ${tile}, triWeights(dn)), dustMask);`)
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+        roughnessFactor = mix(roughnessFactor, 0.95, dustMask);`)
+  }
+  material.customProgramCacheKey = () => `dusted-${type}`
+  return material
+}
+
 export function waterMaterial(color) {
   const material = new THREE.MeshStandardMaterial({
     color,

@@ -4,3 +4,6 @@ dist
 .DS_Store
 *.local
 .claude
+blender/cache
+blender/renders
+__pycache__

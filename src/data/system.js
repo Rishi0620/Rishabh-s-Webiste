@@ -35,7 +35,7 @@ export function orbitPosition(body, out = { x: 0, y: 0, z: 0 }) {
 }
 
 // What each kind of world looks like. palette: six colours each shader and the terrain read in
-// their own way (see bodies.js and terrain.js). sky: the view from the ground. gravity in m/s²·1.6.
+// their own way (see bodies.js and terrain.js). sky: the view from the ground. gravity in m/s².
 export const TYPES = {
   ocean: {
     label: 'Ocean world',
@@ -43,7 +43,7 @@ export const TYPES = {
     atmosphere: { color: '#5ea6ff', strength: 1.0 },
     sky: { zenith: '#2a66cf', horizon: '#b4d6f6', sunset: '#ff9658', density: 1 },
     fog: 0.0065,
-    gravity: 15.7,
+    gravity: 9.81,
     sea: 'water',
   },
   mars: {
@@ -52,7 +52,7 @@ export const TYPES = {
     atmosphere: { color: '#f0a272', strength: 0.55 },
     sky: { zenith: '#6a4c3a', horizon: '#c99a72', sunset: '#6d93c4', density: 0.85 },
     fog: 0.0065,
-    gravity: 6,
+    gravity: 3.72,
     sea: null,
   },
   volcanic: {
@@ -61,7 +61,7 @@ export const TYPES = {
     atmosphere: { color: '#ff7a3a', strength: 0.6 },
     sky: { zenith: '#2b1913', horizon: '#86513a', sunset: '#ff6a28', density: 0.75 },
     fog: 0.012,
-    gravity: 13,
+    gravity: 8.87,
     sea: 'lava',
   },
   ice: {
@@ -70,7 +70,7 @@ export const TYPES = {
     atmosphere: { color: '#a2dcff', strength: 0.5 },
     sky: { zenith: '#193a63', horizon: '#a3cbea', sunset: '#e6b2d6', density: 0.6 },
     fog: 0.007,
-    gravity: 10,
+    gravity: 6.25,
     sea: null,
   },
   moon: {
@@ -79,7 +79,7 @@ export const TYPES = {
     atmosphere: null,
     sky: { zenith: '#000000', horizon: '#000000', sunset: '#000000', density: 0 },
     fog: 0,
-    gravity: 4,
+    gravity: 1.62,
     sea: null,
   },
   desert: {
@@ -88,7 +88,7 @@ export const TYPES = {
     atmosphere: { color: '#ffd29a', strength: 0.7 },
     sky: { zenith: '#4a74ae', horizon: '#f2d4aa', sunset: '#ff8648', density: 0.9 },
     fog: 0.006,
-    gravity: 12,
+    gravity: 7.5,
     sea: null,
   },
   gas: {

@@ -7,9 +7,12 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
 import { STAR, BODY_MAP, TYPES } from '../data/system'
 import { STATIONS } from '../data/stations'
 import { NEON_COLORS } from '../data/graph'
-import { bakeNebula, createStarGeometry } from '../engine/sky'
+import { bakeNebula, bakeStarMap, createStarGeometry, fillCatalogueStars } from '../engine/sky'
 import { buildSystem } from '../engine/system'
 import { buildSurface, EYE_HEIGHT, tangentFrame } from '../engine/surface'
+import { loadWorldAssets } from '../engine/assets'
+import { loadSpaceAssets, wantsSpaceAssets } from '../engine/spaceAssets'
+import { setSpaceMaps } from '../engine/bodies'
 
 // ── The engine ────────────────────────────────────────────────────────────────
 // Two worlds share one renderer: the star system, where you fly between bodies, and a planet's
@@ -22,9 +25,13 @@ const BOOST = 3
 const WALK_SPEED = 6.5
 const RUN_SPEED = 13
 const AUTO_SPEED = 16
-const JUMP_SPEED = 7.5
+// a standing jump: about 0.65 m under Earth's gravity, 4 m on the Moon
+const JUMP_SPEED = 3.6
 const STATION_REACH = 9
-const PYLON_RADIUS = 1.3
+// steepest ground you can walk up (rise over run), and how fast you pick up or lose speed on foot and in the air
+const MAX_CLIMB = 1.0
+const GRIP = 10
+const AIR_GRIP = 1.2
 // how close to the landing pad's console a click launches you, rather than walking you there
 const CONSOLE_REACH = 6.5
 const START_POS = new THREE.Vector3(-30, 34, 132)
@@ -35,6 +42,26 @@ const UP = new THREE.Vector3(0, 1, 0)
 const X_AXIS = new THREE.Vector3(1, 0, 0)
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v))
+
+// bend a walking direction round anything solid within a few steps ahead
+const STEER_LOOK = 7
+function steerAround(surf, n, dir) {
+  const R = surf.R
+  const lookCos = Math.cos(STEER_LOOK / R)
+  const side = new THREE.Vector3().crossVectors(dir, n)
+  const rel = new THREE.Vector3()
+  for (const c of surf.colliders) {
+    const d = n.dot(c.n)
+    if (d < lookCos) continue
+    rel.copy(c.n).addScaledVector(n, -d).multiplyScalar(R)
+    const ahead = rel.dot(dir)
+    if (ahead <= 0) continue
+    const lateral = rel.dot(side)
+    const clear = R * Math.acos(c.cos) + 0.5
+    if (Math.abs(lateral) < clear) dir.addScaledVector(side, (lateral >= 0 ? -1 : 1) * (clear - Math.abs(lateral)) / Math.max(ahead, 0.6))
+  }
+  dir.addScaledVector(n, -dir.dot(n)).normalize()
+}
 const smooth = (a, b, x) => {
   const t = clamp((x - a) / (b - a), 0, 1)
   return t * t * (3 - 2 * t)
@@ -116,6 +143,11 @@ function createState() {
       grounded: true,
       ground: 0,
       bob: 0,
+      vel: new THREE.Vector3(),
+      // a waypoint on the way there, and how long it's been wedged against something; past a second it slips through
+      via: [],
+      stuck: 0,
+      ghost: false,
       // walking somewhere on its own: a beacon index, or 'pad'
       auto: null,
       // turning to face the console after walking back to the pad
@@ -162,6 +194,32 @@ export function useScene({ canvasRef, fadeRef, markersRef, flareRef, onArrive, o
 
   // ground distance from the player to the launch console
   const consoleDistance = (s) => s.surface.R * Math.acos(clamp(s.walk.n.dot(s.surface.pad.n), -1, 1))
+
+  // the autopilot keeps to the cleared trails: via the landing site, unless it's already there,
+  // already at the beacon, or stepping across to a neighbouring beacon
+  const walkTo = (s, target) => {
+    const w = s.walk
+    const surf = s.surface
+    const near = (n, d) => surf.R * Math.acos(clamp(w.n.dot(n), -1, 1)) < d
+    const count = surf.stations.length
+    const from = surf.stations.findIndex(st => near(st.n, STATION_REACH + 2))
+    const gap = target === 'pad' || from < 0 ? -1 : Math.abs(from - target)
+    const direct = near(surf.spawn, 10) || from === target || (count > 2 && (gap === 1 || gap === count - 1))
+    w.auto = target
+    w.via = []
+    if (!direct) {
+      // off a beacon's plinth, back onto its own trail first
+      if (from >= 0) {
+        const a = surf.stations[from].n
+        const t = surf.spawn.clone().addScaledVector(a, -surf.spawn.dot(a)).normalize()
+        w.via.push(a.clone().multiplyScalar(Math.cos(7 / surf.R)).addScaledVector(t, Math.sin(7 / surf.R)).normalize())
+      }
+      w.via.push(surf.spawn.clone())
+    }
+    w.facePad = false
+    w.stuck = 0
+    w.ghost = false
+  }
 
   const startTakeoff = (s, then = null) => {
     if (s.mode !== 'surface') return false
@@ -288,21 +346,33 @@ export function useScene({ canvasRef, fadeRef, markersRef, flareRef, onArrive, o
         w.facePad = false
       }
       const right = new THREE.Vector3().crossVectors(w.fwd, w.n).normalize()
-      const speed = s.keys.run ? RUN_SPEED : WALK_SPEED
-      const move = w.fwd.clone().multiplyScalar(iy * speed * dt).addScaledVector(right, ix * speed * dt)
+      // water slows you to a wade, and past chest height you swim
+      const depth = surf.liquid === 'water' ? surf.sea - surf.heightAt(w.n) : 0
+      const drag = depth > 0 ? Math.max(0.35, 1 - depth * 0.45) : 1
+      const speed = (s.keys.run ? RUN_SPEED : WALK_SPEED) * drag
+      const want = w.fwd.clone().multiplyScalar(iy * speed).addScaledVector(right, ix * speed)
+      let limit = Infinity
 
-      if (w.auto !== null) {
+      if (w.auto === null) {
+        w.stuck = 0
+        w.ghost = false
+      } else {
         const toPad = w.auto === 'pad'
-        const target = toPad ? surf.pad.spot : surf.stations[w.auto].n
-        const stopAt = toPad ? 0.4 : STATION_REACH - 2.2
+        if (w.via.length && R * Math.acos(clamp(w.n.dot(w.via[0]), -1, 1)) < 2.5) w.via.shift()
+        const via = w.via[0]
+        const target = via ?? (toPad ? surf.pad.spot : surf.stations[w.auto].n)
+        const stopAt = via ? 0 : toPad ? 0.4 : STATION_REACH - 2.2
         const tangent = target.clone().addScaledVector(w.n, -target.dot(w.n))
         const dist = R * Math.acos(clamp(w.n.dot(target), -1, 1))
         if (dist < stopAt || tangent.lengthSq() < 1e-10) {
           w.facePad = toPad
           w.auto = null
+          want.set(0, 0, 0)
         } else {
           tangent.normalize()
-          move.copy(tangent).multiplyScalar(Math.min(AUTO_SPEED * dt, dist - (stopAt - 0.2)))
+          steerAround(surf, w.n, tangent)
+          want.copy(tangent).multiplyScalar(AUTO_SPEED * drag)
+          if (!via) limit = dist - (stopAt - 0.2)
           w.fwd.lerp(tangent, Math.min(1, dt * 4)).normalize()
           // tilt up a little to take in a beacon's hologram as you arrive
           w.pitch += ((toPad ? 0 : 0.2) - w.pitch) * Math.min(1, dt * 2)
@@ -317,22 +387,58 @@ export function useScene({ canvasRef, fadeRef, markersRef, flareRef, onArrive, o
         if (w.fwd.dot(toConsole) > 0.999 && Math.abs(w.pitch + 0.2) < 0.01) w.facePad = false
       }
 
-      w.speed = move.length() / Math.max(dt, 1e-4)
-      w.n.addScaledVector(move, 1 / R).normalize()
+      // momentum: feet push you towards the speed you want; in the air you mostly keep what you had
+      w.vel.addScaledVector(w.n, -w.vel.dot(w.n))
+      w.vel.lerp(want, 1 - Math.exp(-dt * (w.grounded ? GRIP : AIR_GRIP)))
+      const move = w.vel.clone().multiplyScalar(dt)
+      if (move.length() > limit) move.setLength(limit)
 
-      // keep out of the beacon pylons and the launch console
-      const minCos = Math.cos(PYLON_RADIUS / R)
-      for (const o of surf.obstacles) {
-        const d = w.n.dot(o)
-        if (d > minCos) {
-          const away = w.n.clone().addScaledVector(o, -d)
-          if (away.lengthSq() < 1e-12) away.copy(w.fwd).negate()
-          away.normalize()
-          w.n.copy(o).multiplyScalar(minCos).addScaledVector(away, Math.sin(PYLON_RADIUS / R)).normalize()
-        }
+      const before = w.n.clone()
+      w.n.addScaledVector(move, 1 / R).normalize()
+      // a slope too steep to climb, or lava, turns you back (the autopilot picks its own way up hills);
+      // in the air, so does any ground higher than your feet
+      const h = surf.heightAt(w.n)
+      const steep = w.auto === null && (w.grounded
+        ? h - surf.heightAt(before) > move.length() * MAX_CLIMB
+        : surf.floorAt(w.n) > w.ground + w.alt)
+      if (steep || (!w.ghost && surf.liquid === 'lava' && h < surf.sea + 0.15)) {
+        w.n.copy(before)
+        w.vel.set(0, 0, 0)
       }
 
-      if (s.keys.jump && w.grounded) {
+      // trees, boulders, pylons, the console: slide round them
+      if (!w.ghost) {
+        for (const c of surf.colliders) {
+          const d = w.n.dot(c.n)
+          if (d > c.cos) {
+            const away = w.n.clone().addScaledVector(c.n, -d)
+            if (away.lengthSq() < 1e-12) away.copy(w.fwd).negate()
+            away.normalize()
+            w.n.copy(c.n).multiplyScalar(c.cos).addScaledVector(away, c.sin).normalize()
+          }
+        }
+      }
+      const made = R * Math.acos(clamp(w.n.dot(before), -1, 1))
+      w.speed = made / Math.max(dt, 1e-4)
+      if (w.auto !== null) {
+        w.stuck = made < move.length() * 0.3 ? w.stuck + dt : 0
+        if (w.stuck > 1) w.ghost = true
+      }
+
+      // stepping off a ledge (a drop steeper than you could climb): fall instead of gliding down
+      const floor = surf.floorAt(w.n)
+      if (surf.floorAt(before) - floor > made * MAX_CLIMB + 0.25) {
+        w.alt += w.ground - floor
+        w.ground = floor
+        w.grounded = false
+      }
+      // and landing on something higher mid-jump
+      if (!w.grounded && floor > w.ground) {
+        w.alt = Math.max(0, w.alt - (floor - w.ground))
+        w.ground = floor
+      }
+
+      if (s.keys.jump && w.grounded && depth < 1.2) {
         w.vy = JUMP_SPEED
         w.grounded = false
       }
@@ -349,7 +455,7 @@ export function useScene({ canvasRef, fadeRef, markersRef, flareRef, onArrive, o
     }
 
     w.fwd.addScaledVector(w.n, -w.fwd.dot(w.n)).normalize()
-    const g = surf.groundAt(w.n)
+    const g = surf.floorAt(w.n)
     w.ground += (g - w.ground) * Math.min(1, dt * 14)
     const bob = w.grounded ? Math.sin(w.bob * 2) * 0.05 * Math.min(1, w.speed / WALK_SPEED) : 0
     s.camera.position.copy(w.n).multiplyScalar(R + w.ground + w.alt + EYE_HEIGHT + bob)
@@ -406,7 +512,8 @@ export function useScene({ canvasRef, fadeRef, markersRef, flareRef, onArrive, o
     w.alt = 90
     w.vy = 0
     w.grounded = false
-    w.ground = surf.groundAt(w.n)
+    w.ground = surf.floorAt(w.n)
+    w.vel.set(0, 0, 0)
     w.auto = null
     w.facePad = false
     // on the ground only the sun, beacons and lava should glow, not the bright sky
@@ -534,6 +641,17 @@ export function useScene({ canvasRef, fadeRef, markersRef, flareRef, onArrive, o
     s.composer.addPass(s.bloom)
     s.composer.addPass(new OutputPass())
 
+    // the real sky and real maps, once the first frames are on screen (desktop only)
+    const spaceTimer = wantsSpaceAssets(s.quality) && setTimeout(() => {
+      loadSpaceAssets(r).then((assets) => {
+        if (s.renderer !== r) return
+        bakeStarMap(r, s.nebula, assets.stars)
+        fillCatalogueStars(s.starGeometry, assets.catalogue)
+        setSpaceMaps(assets.maps)
+        s.system.applyAssets(assets)
+      }).catch(() => {})
+    }, 600)
+
     const onResize = () => {
       s.camera.aspect = window.innerWidth / window.innerHeight
       s.camera.updateProjectionMatrix()
@@ -575,6 +693,7 @@ export function useScene({ canvasRef, fadeRef, markersRef, flareRef, onArrive, o
 
     return () => {
       cancelAnimationFrame(s.rafId)
+      clearTimeout(spaceTimer)
       window.removeEventListener('resize', onResize)
       s.surface?.dispose()
       s.surface = null
@@ -666,10 +785,10 @@ export function useScene({ canvasRef, fadeRef, markersRef, flareRef, onArrive, o
       if (hit.object.userData.pad) {
         // at the pad the console launches you; from further off, a click walks you back to it
         if (consoleDistance(s) <= CONSOLE_REACH) startTakeoff(s)
-        else s.walk.auto = 'pad'
+        else walkTo(s, 'pad')
         return
       }
-      s.walk.auto = hit.object.userData.stationIndex
+      walkTo(s, hit.object.userData.stationIndex)
       return
     }
     if (s.mode !== 'space' || s.fly?.node) return
@@ -700,6 +819,8 @@ export function useScene({ canvasRef, fadeRef, markersRef, flareRef, onArrive, o
     s.mode = 'descent'
     s.planet = id
     s.currentNode = id
+    // start fetching the world's assets now, so they are usually in by the time you touch down
+    loadWorldAssets(BODY_MAP[id].type, s.quality, s.renderer)
     const target = s.system.positionOf(id)
     const radius = s.system.radiusOf(id)
     // come in over the day side, from roughly where the camera already is
@@ -722,10 +843,7 @@ export function useScene({ canvasRef, fadeRef, markersRef, flareRef, onArrive, o
   const travelTo = useCallback((index) => {
     const s = stateRef.current
     if (s.mode !== 'surface' || !s.surface) return
-    if (index === 'pad' || s.surface.stations[index]) {
-      s.walk.auto = index
-      s.walk.facePad = false
-    }
+    if (index === 'pad' || s.surface.stations[index]) walkTo(s, index)
   }, [])
 
   return { setLookEnabled, setIdle, setKey, setAxis, nudgeLook, setViewBias, getPosition, getTelemetry, flyToNode, pick, land, takeoff, travelTo }

@@ -16,7 +16,9 @@ land on it and walk among its beacons: each one holds part of the portfolio.
 | SELENE | Contact | airless moon: craters, a black sky by day |
 | KHEPRI | Archive | ringed dune world: mesas, rings across the sky |
 
-Nothing is loaded from image files: every planet, sky and patch of ground is generated from noise.
+Every planet, sky and patch of ground is generated from noise. HALCYON also has a photo-real
+ground level made in Blender (see [World assets](#world-assets)), loaded when you land on it from a
+desktop; everywhere else, and on phones, the procedural look is all there is.
 
 ---
 
@@ -35,7 +37,13 @@ npm run preview   # serve the production build
 
 ```
 index.html              Entry HTML (title, meta tags, no-JS fallback)
-public/favicon.svg
+public/
+├── favicon.svg
+├── worlds/<world>/     Each world's ground textures (.webp) and boulders (.glb, Draco), built by blender/
+├── worlds/common/      The console and beacon models every world shares
+├── space/              Planet maps, the Milky Way, the star catalogue and the asteroid (see Space assets)
+└── draco/              Draco decoder for the models, copied from three/examples/jsm/libs/draco/gltf
+blender/                Headless scripts that build public/worlds/ and public/space/ (see World assets)
 src/
 ├── main.jsx            React root mount
 ├── App.jsx             Wires the engine, input and UI together; tracks space / surface mode
@@ -50,10 +58,15 @@ src/
 ├── engine/             Three.js, no React
 │   ├── noise.js        Simplex noise + fbm, in GLSL (shaders) and JS (terrain)
 │   ├── sky.js          Milky Way / nebula cube map (baked once) and the star field
-│   ├── bodies.js       Planet, cloud, atmosphere, ring and star shaders
+│   ├── bodies.js       Planets and moons: real maps or procedural, clouds, eclipses, ring shadows
+│   ├── sun.js          The star: granulation, sunspots, limb darkening, chromosphere, corona
+│   ├── air.js          Atmospheres, ray-marched (Rayleigh + Mie single scattering)
+│   ├── ring.js         Saturn-style rings from a measured optical-depth profile
+│   ├── spaceAssets.js  Fetches the space maps, star catalogue and asteroid (desktop only)
 │   ├── system.js       The star system scene: star, worlds, moons, orbits, asteroid belt
 │   ├── terrain.js      Walkable ground for each kind of world, levelled plazas for beacons
-│   ├── materials.js    Ground detail, water, lava, beacon beams, weather particles
+│   ├── materials.js    Ground detail and photo ground, water, lava, beacon beams, weather particles
+│   ├── assets.js       Fetches a world's Blender models and textures, when it has them
 │   └── surface.js      A world's surface: sky, light, ground, scenery, landing pad, beacons
 │
 ├── hooks/
@@ -163,6 +176,66 @@ clear             clear the buffer
 - Phones and narrow screens get a lighter build: fewer stars and asteroids, coarser planets and
   terrain, smaller shadow maps and a lower pixel ratio.
 - Without WebGL the site falls back to the panels alone.
+- A world's assets (`engine/assets.js`) start downloading when you set off to land, and replace the
+  procedural ground, rocks, trees, console and beacons once they arrive, usually during the descent.
+  They are skipped on the lighter build and on 2G/3G or data-saver connections; if they fail to load,
+  the procedural world stays. Each world's are about 1 MB, plus 250 KB for the Draco decoder.
+- The space assets (`engine/spaceAssets.js`, 2.9 MB in all) load in the background a moment after
+  the page opens, on the same terms, and swap the procedural planets, sky and asteroids for the real
+  ones as they arrive. Phones keep the procedural system and download none of it.
+- Light in space is physical where it can be: one sun lights everything, moons and planets cast
+  eclipse shadows with a penumbra the size of the sun's disc, rings shadow their planet and the
+  planet shadows its rings, sunlight reddens through each atmosphere near the terminator, the
+  asteroid belt turns faster on the inside (Kepler), and the Earth-like world's seas glint.
+- On the ground: scenery is solid, slopes over 45° can't be climbed, you fall under each world's
+  real surface gravity, water slows you to a wade and then a swim, and lava turns you back.
+
+## World assets
+
+Every world's ground level is built with Blender, driven headless from `blender/`:
+
+| Asset | Made from |
+|---|---|
+| `common/console.glb`, `common/beacon.glb` | Modelled in code (`hardsurface.py`): bevelled parts, baked ambient occlusion. Parts with the `accent` material glow in the world's colour. |
+| `halcyon/fir.glb` | A fir branch modelled from needles and rendered to a card texture (`branch.py`), on a trunk with whorls of bent cards (`tree.py`) |
+| `<world>/rock.glb` | A Poly Haven boulder photoscan, decimated and graded to the world (`rock.py`) |
+| `<world>/ground-*.webp` | Three Poly Haven ground scans per world (`textures.py`), projected from three sides in `materials.js` |
+| `cryo/spires.glb` | Penitentes: blades of wind-sculpted ice (`ice.py`) |
+
+`worlds.py` lists which scans each world uses and how each is colour-graded.
+
+All Poly Haven sources are CC0. To rebuild everything (downloads the sources into `blender/cache/`
+first, preview renders go to `blender/renders/`):
+
+```bash
+blender/build.sh                         # BLENDER=/path/to/blender to use another install
+```
+
+### Space assets
+
+`blender/space.py` (Python 3 with Pillow and NumPy) turns real imagery into the maps the planets
+wear; the worlds are fictional, so each borrows the closest real one:
+
+| Asset | Made from |
+|---|---|
+| `stars.webp` | NASA/Goddard SVS *Deep Star Maps 2020*, galactic projection: the real Milky Way, baked into the sky cube |
+| `stars.bin` | Yale Bright Star Catalogue (Hoffleit & Warren): the 9,000 naked-eye stars at their real positions, brightnesses and colours |
+| `halcyon*.webp` | NASA Visible Earth *Blue Marble* (land, with a sea mask for the glint), *Black Marble 2012* (city lights), Solar System Scope clouds |
+| `ares.webp` | Viking MDIM 2.1 colour mosaic of Mars (NASA/JPL/USGS) |
+| `selene*.webp` | Solar System Scope's Moon, and a normal map from the JAXA/SELENE Kaguya laser altimeter DEM (USGS) |
+| `cryo.webp` | Galileo/Voyager mosaic of Europa (NASA/JPL/USGS) |
+| `pyra.webp` | Galileo/Voyager mosaic of Io (NASA/JPL/USGS), darkened toward basalt; its paterae glow |
+| `khepri.webp` | Cassini ISS 938 nm map of Titan (NASA/JPL/SSI), coloured as dune seas |
+| `jovis.webp` | Cassini's map of Jupiter (NASA/JPL/SSI, PIA07782) |
+| `asteroid.glb` | Poly Haven's *moon_rock_03* scan, decimated to 300 triangles (`rock.py`) |
+
+NASA, JPL, USGS and JAXA imagery is public domain or free to reuse with credit; Solar System Scope's
+textures are CC BY 4.0. The sources download with the others (`blender/fetch.sh`) and
+`blender/build.sh` runs `space.py` at the end; `python3 -I blender/space.py moon io` rebuilds
+just those.
+
+When three.js is upgraded, copy `draco_decoder.wasm` and `draco_wasm_wrapper.js` from
+`node_modules/three/examples/jsm/libs/draco/gltf/` into `public/draco/` again.
 
 ## Deployment
 
