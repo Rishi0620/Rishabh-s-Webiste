@@ -45,3 +45,12 @@ for w in WORLDS.values():
   if [[ $kind == map ]]; then map "$asset" Diffuse nor_gl; else model "$asset"; fi
 done
 map pine_sapling_small bark_diff
+
+# NASA / USGS maps of real worlds for the view from space (space.py), into cache/space/
+echo "Fetching planet maps and the star map:"
+mkdir -p cache/space
+python3 -I space.py list | while read -r name file url; do
+  [[ -f "cache/space/$file" ]] && continue
+  curl -sfL -A "space-asset-build/1.0 (portfolio build script)" "$url" -o "cache/space/$file.part" \
+    && mv "cache/space/$file.part" "cache/space/$file" && echo "  $name"
+done

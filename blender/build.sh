@@ -12,6 +12,8 @@ for w in $(python3 -c "import sys; sys.path.insert(0, '.'); from worlds import W
   WORLD=$w run rock.py
 done
 run ice.py
+WORLD=selene TRIS=300 TEX=256 OUT="$PWD/../public/space/asteroid.glb" run rock.py
+python3 -I space.py
 run branch.py
 run tree.py
 WHICH=console run hardsurface.py

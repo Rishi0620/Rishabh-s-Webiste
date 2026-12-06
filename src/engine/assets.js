@@ -63,7 +63,7 @@ function getLoaders() {
 
 // each model once, however many worlds use it
 const models = new Map()
-function loadModel(url) {
+export function loadModel(url) {
   if (!models.has(url)) {
     models.set(url, getLoaders().then(({ gltf }) => gltf.loadAsync(url)).then(({ scene }) => {
       // shared between visits: a surface's dispose() leaves anything marked `keep` alone

@@ -1,12 +1,14 @@
 # A Poly Haven boulder scan (CC0) per world (worlds.py), cut down for instancing: its chunkiest
 # piece, centred and unit-sized, decimated, its colour and detail baked onto a fresh unwrap.   WORLD=<name> (required)
+# The belt's asteroid is the same thing, smaller:  WORLD=selene TRIS=300 TEX=256 OUT=<path>.glb
 import sys, os
 sys.path.insert(0, os.path.dirname(__file__))
 from common import *
 from worlds import WORLDS, grade_pixels
 from mathutils import Vector
 
-TARGET_TRIS = 700
+TARGET_TRIS = int(os.environ.get('TRIS', 700))
+TEX = int(os.environ.get('TEX', 1024))
 world = os.environ['WORLD']
 asset, grade, *finish = WORLDS[world]['rock']
 reset()
@@ -70,8 +72,8 @@ bake.use_selected_to_active = True
 bake.cage_extrusion = 0.04
 bake.max_ray_distance = 0.2
 bake.margin = 6
-color = bpy.data.images.new(f'{world}_rock_color', 1024, 1024)
-normal = bpy.data.images.new(f'{world}_rock_normal', 512, 512)
+color = bpy.data.images.new(f'{world}_rock_color', TEX, TEX)
+normal = bpy.data.images.new(f'{world}_rock_normal', TEX // 2 if TEX > 256 else TEX, TEX // 2 if TEX > 256 else TEX)
 normal.colorspace_settings.name = 'Non-Color'
 mat = bpy.data.materials.new(f'{world}_rock')
 mat.use_nodes = True
@@ -106,7 +108,8 @@ if finish == ['ice']:
     p.inputs['Coat Weight'].default_value = 1.0
     p.inputs['Coat Roughness'].default_value = 0.05
 
-export_glb(os.path.join(out_dir(world), 'rock.glb'), [ob])
+out = os.environ.get('OUT') or os.path.join(out_dir(world), 'rock.glb')
+export_glb(out, [ob])
 
 studio(target_height=1.4, cam_dir=(1.0, -1.5, 0.6), look_z=0.2, size=(800, 600))
-render(os.path.join(RENDERS, f'rock-{world}.png'))
+render(os.path.join(RENDERS, os.path.basename(out).replace('.glb', '') + f'-{world}.png'))

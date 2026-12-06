@@ -7,10 +7,12 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
 import { STAR, BODY_MAP, TYPES } from '../data/system'
 import { STATIONS } from '../data/stations'
 import { NEON_COLORS } from '../data/graph'
-import { bakeNebula, createStarGeometry } from '../engine/sky'
+import { bakeNebula, bakeStarMap, createStarGeometry, fillCatalogueStars } from '../engine/sky'
 import { buildSystem } from '../engine/system'
 import { buildSurface, EYE_HEIGHT, tangentFrame } from '../engine/surface'
 import { loadWorldAssets } from '../engine/assets'
+import { loadSpaceAssets, wantsSpaceAssets } from '../engine/spaceAssets'
+import { setSpaceMaps } from '../engine/bodies'
 
 // ── The engine ────────────────────────────────────────────────────────────────
 // Two worlds share one renderer: the star system, where you fly between bodies, and a planet's
@@ -639,6 +641,17 @@ export function useScene({ canvasRef, fadeRef, markersRef, flareRef, onArrive, o
     s.composer.addPass(s.bloom)
     s.composer.addPass(new OutputPass())
 
+    // the real sky and real maps, once the first frames are on screen (desktop only)
+    const spaceTimer = wantsSpaceAssets(s.quality) && setTimeout(() => {
+      loadSpaceAssets(r).then((assets) => {
+        if (s.renderer !== r) return
+        bakeStarMap(r, s.nebula, assets.stars)
+        fillCatalogueStars(s.starGeometry, assets.catalogue)
+        setSpaceMaps(assets.maps)
+        s.system.applyAssets(assets)
+      }).catch(() => {})
+    }, 600)
+
     const onResize = () => {
       s.camera.aspect = window.innerWidth / window.innerHeight
       s.camera.updateProjectionMatrix()
@@ -680,6 +693,7 @@ export function useScene({ canvasRef, fadeRef, markersRef, flareRef, onArrive, o
 
     return () => {
       cancelAnimationFrame(s.rafId)
+      clearTimeout(spaceTimer)
       window.removeEventListener('resize', onResize)
       s.surface?.dispose()
       s.surface = null

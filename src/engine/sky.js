@@ -7,6 +7,15 @@ import { GLSL_NOISE, mulberry32 } from './noise'
 
 // normal of the galactic plane: the band crosses the default view on a diagonal
 export const GALAXY_NORMAL = new THREE.Vector3(0.32, 0.88, -0.35).normalize()
+// where the bright core of the galaxy sits along the band
+const CORE_DIR = new THREE.Vector3().crossVectors(GALAXY_NORMAL, new THREE.Vector3(0.2, 0.1, 1.0)).normalize()
+// Galactic coordinates (x toward the centre, z toward the north galactic pole) to the scene, so the
+// real sky lines up with the procedural one it replaces.
+export const GALACTIC_TO_SCENE = new THREE.Matrix3().set(
+  CORE_DIR.x, GALAXY_NORMAL.y * CORE_DIR.z - GALAXY_NORMAL.z * CORE_DIR.y, GALAXY_NORMAL.x,
+  CORE_DIR.y, GALAXY_NORMAL.z * CORE_DIR.x - GALAXY_NORMAL.x * CORE_DIR.z, GALAXY_NORMAL.y,
+  CORE_DIR.z, GALAXY_NORMAL.x * CORE_DIR.y - GALAXY_NORMAL.y * CORE_DIR.x, GALAXY_NORMAL.z,
+)
 
 const nebulaVertex = /* glsl */ `
 varying vec3 vDir;
@@ -26,7 +35,7 @@ void main() {
   float band = exp(-lat * lat / 0.022);
   float halo = exp(-lat * lat / 0.16);
 
-  // the bright core of the galaxy sits in one direction along the band
+  // the bright core of the galaxy sits in one direction along the band (CORE_DIR)
   vec3 coreDir = normalize(cross(uGalaxy, vec3(0.2, 0.1, 1.0)));
   float core = pow(max(dot(d, coreDir), 0.0), 5.0);
 
@@ -73,6 +82,45 @@ export function bakeNebula(renderer, size) {
   return target
 }
 
+// The real sky: NASA's Deep Star Maps 2020 (1.7 billion stars from Hipparcos, Tycho-2 and Gaia,
+// in galactic coordinates) drawn into the same cube, so everything that reads it switches over.
+const starMapFragment = /* glsl */ `
+uniform sampler2D uMap;
+uniform mat3 uToGalactic;
+uniform float uExposure;
+varying vec3 vDir;
+void main() {
+  vec3 g = normalize(uToGalactic * vDir);
+  // galactic longitude runs leftwards from the centre of the map, as seen from inside the sphere
+  vec2 uv = vec2(0.5 - atan(g.y, g.x) / 6.2831853, 0.5 + asin(clamp(g.z, -1.0, 1.0)) / 3.1415927);
+  vec3 col = texture2D(uMap, uv).rgb * uExposure;
+  gl_FragColor = vec4(col + vec3(0.0006, 0.0007, 0.001), 1.0);
+}
+`
+
+export function bakeStarMap(renderer, target, texture) {
+  texture.generateMipmaps = false
+  texture.minFilter = THREE.LinearFilter
+  const scene = new THREE.Scene()
+  const geometry = new THREE.SphereGeometry(10, 128, 64)
+  const material = new THREE.ShaderMaterial({
+    uniforms: {
+      uMap: { value: texture },
+      uToGalactic: { value: GALACTIC_TO_SCENE.clone().transpose() },
+      uExposure: { value: 1.6 },
+    },
+    vertexShader: nebulaVertex,
+    fragmentShader: starMapFragment,
+    side: THREE.BackSide,
+    depthWrite: false,
+  })
+  scene.add(new THREE.Mesh(geometry, material))
+  new THREE.CubeCamera(0.1, 100, target).update(renderer, scene)
+  geometry.dispose()
+  material.dispose()
+  texture.dispose()
+}
+
 // ── Stars ─────────────────────────────────────────────────────────────────────
 
 const starVertex = /* glsl */ `
@@ -81,12 +129,14 @@ attribute vec3 aColor;
 attribute float aPhase;
 uniform float uPixelRatio;
 uniform float uTime;
+uniform float uTwinkle;
 varying vec3 vColor;
 void main() {
   vec4 mv = modelViewMatrix * vec4(position, 1.0);
   gl_Position = projectionMatrix * mv;
   gl_PointSize = aSize * uPixelRatio;
-  float twinkle = 0.82 + 0.18 * sin(uTime * (0.7 + aPhase * 2.6) + aPhase * 40.0);
+  // scintillation is the air's doing: none in space
+  float twinkle = 1.0 - uTwinkle * (0.18 - 0.18 * sin(uTime * (0.7 + aPhase * 2.6) + aPhase * 40.0));
   vColor = aColor * twinkle;
 }
 `
@@ -142,6 +192,48 @@ export function createStarGeometry(count) {
   return geometry
 }
 
+// A blackbody's colour, normalised to its brightest channel (after Tanner Helland's fit).
+function kelvinToRGB(kelvin) {
+  const t = kelvin / 100
+  const r = t <= 66 ? 255 : 329.7 * Math.pow(t - 60, -0.1332)
+  const g = t <= 66 ? 99.47 * Math.log(t) - 161.12 : 288.12 * Math.pow(t - 60, -0.0755)
+  const b = t >= 66 ? 255 : t <= 19 ? 0 : 138.52 * Math.log(t - 10) - 305.04
+  const c = [r, g, b].map(v => Math.min(255, Math.max(0, v)) / 255)
+  const m = Math.max(...c)
+  return c.map(v => v / m)
+}
+
+// The real stars, from the Yale Bright Star Catalogue (blender/space.py: 8 bytes a star), in
+// place of the random ones: brightness and size from magnitude, colour from temperature.
+export function fillCatalogueStars(geometry, buffer) {
+  const view = new DataView(buffer)
+  const count = buffer.byteLength / 8
+  const pos = new Float32Array(count * 3)
+  const col = new Float32Array(count * 3)
+  const size = new Float32Array(count)
+  const phase = new Float32Array(count)
+  const v = new THREE.Vector3()
+  const rand = mulberry32(7)
+  for (let i = 0; i < count; i++) {
+    const o = i * 8
+    v.set(view.getInt16(o, true), view.getInt16(o + 2, true), view.getInt16(o + 4, true)).applyMatrix3(GALACTIC_TO_SCENE).normalize()
+    pos.set([v.x, v.y, v.z], i * 3)
+    const mag = view.getUint8(o + 6) / 20 - 2
+    const c = kelvinToRGB(view.getUint8(o + 7) * 100)
+    // flux relative to a magnitude 1.5 star; the faint end is lifted a little so the sky is not empty
+    const flux = Math.pow(10, -0.4 * (mag - 1.5))
+    const bright = Math.min(3, 0.1 + flux * 0.9)
+    col.set([c[0] * bright, c[1] * bright, c[2] * bright], i * 3)
+    size[i] = Math.min(6, 1.2 + Math.max(0, 4 - mag) * 0.75)
+    phase[i] = rand()
+  }
+  geometry.dispose()
+  geometry.setAttribute('position', new THREE.BufferAttribute(pos, 3))
+  geometry.setAttribute('aColor', new THREE.BufferAttribute(col, 3))
+  geometry.setAttribute('aSize', new THREE.BufferAttribute(size, 1))
+  geometry.setAttribute('aPhase', new THREE.BufferAttribute(phase, 1))
+}
+
 // A star field that follows the camera, so it always sits at infinity.
 export function createStars(geometry, pixelRatio) {
   const material = new THREE.ShaderMaterial({
@@ -149,6 +241,7 @@ export function createStars(geometry, pixelRatio) {
       uPixelRatio: { value: pixelRatio },
       uTime: { value: 0 },
       uOpacity: { value: 1 },
+      uTwinkle: { value: 0 },
     },
     vertexShader: starVertex,
     fragmentShader: starFragment,

@@ -274,6 +274,8 @@ export function buildSurface({ renderer, body, stations, accent, nebula, starGeo
   scene.add(skyDome)
 
   const stars = createStars(starGeometry, pixelRatio)
+  // stars twinkle through air, and the thicker the air the more
+  stars.material.uniforms.uTwinkle.value = Math.min(1, sky.density)
   scene.add(stars)
 
   // reflections: the landing site's own sky, so metal and water mirror the right colours
@@ -306,7 +308,7 @@ export function buildSurface({ renderer, body, stations, accent, nebula, starGeo
     const rel = new THREE.Vector3(op.x, op.y, op.z).sub(planetPos)
     const dist = rel.length()
     const dir = rel.normalize()
-    const planet = createPlanet(other, { detail: 0.45, moons: false })
+    const planet = createPlanet(other, { detail: 0.45, moons: false, air: low ? 'glow' : 'scatter' })
     const place = 1500
     const scale = Math.min(60, Math.max(7, (other.radius / dist) * place * 5)) / other.radius
     planet.group.position.copy(dir).multiplyScalar(place)
@@ -721,7 +723,7 @@ export function buildSurface({ renderer, body, stations, accent, nebula, starGeo
     if (lava) lava.uniforms.uTime.value = t
 
     veil.set(fogDay.r, fogDay.g, fogDay.b, Math.min(0.82, day * air * 0.75))
-    for (const sb of skyBodies) sb.planet.update(t, dt, sb.sunPos, veil)
+    for (const sb of skyBodies) sb.planet.update(t, dt, sb.sunPos, veil, camera)
     if (ownRing) ownRing.material.uniforms.uVeil.value.set(fogDay.r, fogDay.g, fogDay.b, day * air * 0.2)
 
     // weather drifts in world space while the box follows the player
