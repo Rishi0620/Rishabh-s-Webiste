@@ -35,9 +35,9 @@ float gustAt(vec3 p) {
 `
 
 const CELLS = 16 // per cube face edge
-const NEAR = 15 // metres: full density inside, half outside
-const FAR = 30 // metres: no grass drawn beyond
-const DENSITY = 60 // blades per square metre
+const NEAR = 13 // metres: full density inside, half outside
+const FAR = 26 // metres: no grass drawn beyond
+const DENSITY = 50 // blades per square metre
 const TUFT = 9 // blades per tuft
 
 // a blade: five vertices tapering to a tip; y is height along the blade (0 root, 1 tip)

@@ -112,6 +112,9 @@ function createState() {
     surface: null,
     quality: 'high',
     pixelRatio: 1,
+    // dynamic resolution: a share of pixelRatio, lowered while the GPU can't keep up
+    renderScale: 1,
+    perf: { time: -1, frames: 0 },
     mode: 'space',
     planet: null,
     currentNode: 'core',
@@ -649,6 +652,7 @@ export function useScene({ canvasRef, fadeRef, markersRef, flareRef, onArrive, o
     }, 600)
 
     const onResize = () => {
+      s.perf = { time: -1, frames: 0 }
       s.camera.aspect = window.innerWidth / window.innerHeight
       s.camera.updateProjectionMatrix()
       r.setSize(window.innerWidth, window.innerHeight)
@@ -684,6 +688,7 @@ export function useScene({ canvasRef, fadeRef, markersRef, flareRef, onArrive, o
       applyFade(s, domRef.current.fadeRef?.current)
 
       s.post.render(t)
+      adaptResolution(s, elapsed)
     }
     animate()
 
@@ -850,6 +855,30 @@ export function useScene({ canvasRef, fadeRef, markersRef, flareRef, onArrive, o
 const _v = new THREE.Vector3()
 const _sun = new THREE.Vector3()
 const _fwd = new THREE.Vector3()
+
+// Dynamic resolution: under about 45 fps (a GPU that can't keep up: an older laptop, a 4K screen)
+// draw fewer pixels, a step at a time, never under 0.75 per CSS pixel. Measured over 1.5 s,
+// never during a flight between scenes, after a stall (a hidden tab) or just after a change.
+const SLOW_FRAME = 1 / 45
+const MIN_PIXEL_RATIO = 0.75
+function adaptResolution(s, elapsed) {
+  if (s.trans || elapsed > 0.25) {
+    s.perf = { time: -1, frames: 0 }
+    return
+  }
+  s.perf.time += elapsed
+  if (s.perf.time < 0) return
+  s.perf.frames++
+  if (s.perf.time < 1.5) return
+  const slow = s.perf.time / s.perf.frames > SLOW_FRAME
+  s.perf = { time: 0, frames: 0 }
+  const next = Math.max(MIN_PIXEL_RATIO / s.pixelRatio, s.renderScale * 0.85)
+  if (!slow || next >= s.renderScale) return
+  s.renderScale = next
+  s.renderer.setPixelRatio(s.pixelRatio * next)
+  s.post.setSize(window.innerWidth, window.innerHeight)
+  s.perf = { time: -0.5, frames: 0 }
+}
 
 function applyFade(s, el) {
   if (!el) return
