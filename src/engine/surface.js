@@ -115,6 +115,43 @@ function labelTexture(kicker, title, accent) {
   return tex
 }
 
+// the landing pad's console screen
+function consoleTexture(planetName, accent) {
+  const canvas = document.createElement('canvas')
+  canvas.width = 1024
+  canvas.height = 600
+  const ctx = canvas.getContext('2d')
+  ctx.fillStyle = '#03080c'
+  ctx.fillRect(0, 0, 1024, 600)
+  ctx.globalAlpha = 0.12
+  ctx.strokeStyle = accent
+  ctx.lineWidth = 1
+  for (let x = 0; x <= 1024; x += 32) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, 600); ctx.stroke() }
+  for (let y = 0; y <= 600; y += 32) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(1024, y); ctx.stroke() }
+  ctx.globalAlpha = 1
+  ctx.lineWidth = 6
+  ctx.strokeRect(14, 14, 996, 572)
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.fillStyle = accent
+  ctx.font = "500 34px 'JetBrains Mono', monospace"
+  ctx.fillText(`LANDING PAD  ·  ${planetName}`, 512, 92)
+  ctx.fillStyle = '#ffffff'
+  ctx.font = "600 104px 'Space Grotesk', sans-serif"
+  ctx.fillText('RETURN TO', 512, 236)
+  ctx.fillText('ORBIT', 512, 348)
+  ctx.fillStyle = accent
+  ctx.font = "600 42px 'JetBrains Mono', monospace"
+  ctx.fillText('▲  CLICK TO LAUNCH', 512, 462)
+  ctx.globalAlpha = 0.6
+  ctx.font = "400 26px 'JetBrains Mono', monospace"
+  ctx.fillText('ASCENT VECTOR LOCKED  ·  FUEL 100%', 512, 536)
+  const tex = new THREE.CanvasTexture(canvas)
+  tex.colorSpace = THREE.SRGBColorSpace
+  tex.anisotropy = 8
+  return tex
+}
+
 function rockGeometry(seed) {
   const noise = createNoise3D(seed)
   const geo = new THREE.IcosahedronGeometry(1, 2)
@@ -463,6 +500,46 @@ export function buildSurface({ renderer, body, stations, accent, nebula, starGeo
   }
   scene.add(pad)
 
+  // ── launch console: at the pad's edge, facing the beacons; look at it and click to return to orbit
+  const toSpawn = spawnN.clone().addScaledVector(padN, -spawnN.dot(padN)).normalize()
+  const consoleN = padN.clone().multiplyScalar(Math.cos(3.4 / R)).addScaledVector(toSpawn, Math.sin(3.4 / R)).normalize()
+  const consoleFace = spawnN.clone().addScaledVector(consoleN, -spawnN.dot(consoleN)).normalize()
+  // where you stand to use it, just in front of the screen
+  const consoleSpot = consoleN.clone().multiplyScalar(Math.cos(2.4 / R)).addScaledVector(consoleFace, Math.sin(2.4 / R)).normalize()
+  const launch = new THREE.Group()
+  launch.position.copy(consoleN).multiplyScalar(R + padGround + 0.3)
+  launch.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(
+    new THREE.Vector3().crossVectors(consoleN, consoleFace), consoleN, consoleFace))
+  const pedestal = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1.05, 0.7), metal)
+  pedestal.position.y = 0.52
+  pedestal.castShadow = pedestal.receiveShadow = true
+  // screen and its frame share one tilted mount, so the screen always sits in front of the frame
+  const mount = new THREE.Group()
+  mount.position.set(0, 1.56, 0)
+  mount.rotation.x = -0.6
+  const bezel = new THREE.Mesh(new THREE.BoxGeometry(1.86, 1.14, 0.08), metal)
+  bezel.position.z = -0.05
+  bezel.castShadow = true
+  const screenMat = new THREE.MeshBasicMaterial({ map: consoleTexture(body.name, accent), color: new THREE.Color(1.15, 1.15, 1.15) })
+  const screen = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 1.0), screenMat)
+  screen.position.z = 0.002
+  mount.add(bezel, screen)
+  const arrowMat = glow(accent, 2.4)
+  const arrow = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.42, 4), arrowMat)
+  arrow.position.y = 2.6
+  const arrowRing = new THREE.Mesh(new THREE.TorusGeometry(0.36, 0.018, 6, 48), arrowMat)
+  arrowRing.position.y = 2.45
+  arrowRing.rotation.x = Math.PI / 2
+  pedestal.userData.pad = screen.userData.pad = bezel.userData.pad = true
+  launch.add(pedestal, mount, arrow, arrowRing)
+  scene.add(launch)
+
+  // a pale column of light over the pad, so you can find your way back from anywhere
+  const padBeam = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 160, 14, 1, true).translate(0, 80, 0), beamMaterial('#ffe8c2'))
+  padBeam.position.y = 0.4
+  padBeam.frustumCulled = false
+  pad.add(padBeam)
+
   // ── beacons ───────────────────────────────────────────────────────────────
   const baseGeo = new THREE.CylinderGeometry(3.1, 3.5, 0.5, 6)
   const pylonGeo = new THREE.CylinderGeometry(0.3, 0.6, 5.4, 4)
@@ -475,7 +552,7 @@ export function buildSurface({ renderer, body, stations, accent, nebula, starGeo
   const coreMat = glow(accent, 3.2)
   const ringMat = glow(accent, 2.2)
   const floorMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(accent).multiplyScalar(1.6), transparent: true, opacity: 0.8 })
-  const pickables = []
+  const pickables = [pedestal, screen, bezel]
 
   const beacons = stations.map((st, i) => {
     const n = siteDirs[i]
@@ -544,7 +621,8 @@ export function buildSurface({ renderer, body, stations, accent, nebula, starGeo
   const delta = new THREE.Vector3()
   const order = beacons.map((_, i) => i)
 
-  function update(t, dt, camera, { activeIndex = -1, hoverIndex = -1 } = {}) {
+  // padHover: 0 not looking at the console, 1 looking at it from afar, 2 looking at it within reach
+  function update(t, dt, camera, { activeIndex = -1, hoverIndex = -1, padHover = 0 } = {}) {
     up.copy(camera.position).normalize()
     const sunH = up.dot(sunDir)
     const day = smooth(-0.22, 0.16, sunH)
@@ -590,6 +668,16 @@ export function buildSurface({ renderer, body, stations, accent, nebula, starGeo
       }
     }
     lastPos.copy(camera.position)
+
+    // idle below the bloom threshold; glows when you look at it, and pulses within reach
+    const screenGlow = padHover === 2 ? 1.75 + Math.sin(t * 6) * 0.25 : padHover === 1 ? 1.45 : 1.15
+    screenMat.color.setScalar(screenMat.color.r + (screenGlow - screenMat.color.r) * Math.min(1, dt * 8))
+    arrow.rotation.y = t * (padHover === 2 ? 4 : 1.2)
+    arrow.position.y = 2.6 + Math.sin(t * 2) * 0.08
+    arrowRing.scale.setScalar(1 + (padHover === 2 ? 0.25 + Math.sin(t * 6) * 0.08 : 0))
+    const pb = padBeam.material.uniforms
+    pb.uTime.value = t
+    pb.uIntensity.value = 0.55 + (1 - day) * 0.5
 
     pad.children.forEach(c => {
       if (c.userData.blink !== undefined) c.visible = Math.sin(t * 3 + c.userData.blink * 1.5) > -0.2
@@ -644,6 +732,10 @@ export function buildSurface({ renderer, body, stations, accent, nebula, starGeo
     sunDir,
     spawn: spawnN,
     firstBeacon: siteDirs[0],
+    // the launch console: where it stands, and where to stand to use it
+    pad: { n: consoleN, spot: consoleSpot },
+    // things you can't walk through
+    obstacles: [...siteDirs, consoleN],
     stations: stations.map((st, i) => ({ ...st, index: i, n: siteDirs[i], top: beacons[i].group.position.clone().addScaledVector(siteDirs[i], 7) })),
     groundAt,
     gravity: type.gravity,

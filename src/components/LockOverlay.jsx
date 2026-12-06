@@ -74,8 +74,8 @@ const HINTS = {
     touch: [['Drag', 'look'], ['Tap', 'fly to a world']],
   },
   surface: {
-    mouse: [['W A S D', 'walk'], ['Shift', 'run'], ['Space', 'jump'], ['Click', 'walk to a beacon'], ['E', 'open link'], ['T', 'return to orbit']],
-    touch: [['Stick', 'walk'], ['Drag', 'look'], ['Tap', 'walk to a beacon']],
+    mouse: [['W A S D', 'walk'], ['Shift', 'run'], ['Space', 'jump'], ['Click', 'walk to a beacon'], ['E', 'open link'], ['Pad console', 'click to return to orbit']],
+    touch: [['Stick', 'walk'], ['Drag', 'look'], ['Tap', 'a beacon or the pad console']],
   },
 }
 

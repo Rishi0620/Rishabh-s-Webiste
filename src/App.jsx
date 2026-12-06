@@ -242,6 +242,8 @@ export default function App() {
     : null
   const crosshairLabel =
     captureSupported && !captured ? 'click to look around' :
+    hoveredNode === 'pad:near' ? '▲ Return to orbit · click to launch' :
+    hoveredNode === 'pad:far' ? 'Landing pad · click to walk back' :
     hoveredStation ? `${hoveredStation.title} · click to walk there` :
     hoveredNode && NODE_MAP[hoveredNode] ? `${nameOf(hoveredNode)} · click to fly there` : null
 

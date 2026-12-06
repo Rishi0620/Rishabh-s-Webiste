@@ -25,6 +25,8 @@ const AUTO_SPEED = 16
 const JUMP_SPEED = 7.5
 const STATION_REACH = 9
 const PYLON_RADIUS = 1.3
+// how close to the landing pad's console a click launches you, rather than walking you there
+const CONSOLE_REACH = 6.5
 const START_POS = new THREE.Vector3(-30, 34, 132)
 const START_LOOK = new THREE.Vector3(18, -6, 0)
 const IDLE_YAW = 0.12
@@ -114,7 +116,10 @@ function createState() {
       grounded: true,
       ground: 0,
       bob: 0,
+      // walking somewhere on its own: a beacon index, or 'pad'
       auto: null,
+      // turning to face the console after walking back to the pad
+      facePad: false,
       speed: 0,
     },
     active: -1,
@@ -152,6 +157,23 @@ export function useScene({ canvasRef, fadeRef, markersRef, flareRef, onArrive, o
 
   const hoverStation = (s) =>
     typeof s.hovered === 'string' && s.hovered.startsWith('station:') ? Number(s.hovered.slice(8)) : -1
+
+  const hoverPad = (s) => (s.hovered === 'pad:near' ? 2 : s.hovered === 'pad:far' ? 1 : 0)
+
+  // ground distance from the player to the launch console
+  const consoleDistance = (s) => s.surface.R * Math.acos(clamp(s.walk.n.dot(s.surface.pad.n), -1, 1))
+
+  const startTakeoff = (s, then = null) => {
+    if (s.mode !== 'surface') return false
+    s.mode = 'ascent'
+    s.walk.auto = null
+    s.walk.facePad = false
+    s.trans = { kind: 'ascent', space: false, t: 0, dur: 1.6, then, startAlt: s.walk.alt, startPitch: s.walk.pitch }
+    setActive(s, -1)
+    setHovered(s, null)
+    cbRef.current.onModeChange?.('ascent', s.planet)
+    return true
+  }
 
   const startFlight = (s, id) => {
     const cam = s.camera
@@ -261,38 +283,52 @@ export function useScene({ canvasRef, fadeRef, markersRef, flareRef, onArrive, o
       let iy = (s.keys.w ? 1 : 0) - (s.keys.s ? 1 : 0) + s.axis.y
       const mag = Math.hypot(ix, iy)
       if (mag > 1) { ix /= mag; iy /= mag }
-      if (mag > 0.08) w.auto = null
+      if (mag > 0.08) {
+        w.auto = null
+        w.facePad = false
+      }
       const right = new THREE.Vector3().crossVectors(w.fwd, w.n).normalize()
       const speed = s.keys.run ? RUN_SPEED : WALK_SPEED
       const move = w.fwd.clone().multiplyScalar(iy * speed * dt).addScaledVector(right, ix * speed * dt)
 
       if (w.auto !== null) {
-        const target = surf.stations[w.auto].n
+        const toPad = w.auto === 'pad'
+        const target = toPad ? surf.pad.spot : surf.stations[w.auto].n
+        const stopAt = toPad ? 0.4 : STATION_REACH - 2.2
         const tangent = target.clone().addScaledVector(w.n, -target.dot(w.n))
         const dist = R * Math.acos(clamp(w.n.dot(target), -1, 1))
-        if (dist < STATION_REACH - 2.2 || tangent.lengthSq() < 1e-10) {
+        if (dist < stopAt || tangent.lengthSq() < 1e-10) {
+          w.facePad = toPad
           w.auto = null
         } else {
           tangent.normalize()
-          move.copy(tangent).multiplyScalar(Math.min(AUTO_SPEED * dt, dist - (STATION_REACH - 2.4)))
+          move.copy(tangent).multiplyScalar(Math.min(AUTO_SPEED * dt, dist - (stopAt - 0.2)))
           w.fwd.lerp(tangent, Math.min(1, dt * 4)).normalize()
-          // tilt up a little to take in the hologram as you arrive
-          w.pitch += (0.2 - w.pitch) * Math.min(1, dt * 2)
+          // tilt up a little to take in a beacon's hologram as you arrive
+          w.pitch += ((toPad ? 0 : 0.2) - w.pitch) * Math.min(1, dt * 2)
         }
+      }
+
+      // back at the pad: turn to the console's screen
+      if (w.facePad) {
+        const toConsole = surf.pad.n.clone().addScaledVector(w.n, -surf.pad.n.dot(w.n))
+        if (toConsole.lengthSq() > 1e-10) w.fwd.lerp(toConsole.normalize(), Math.min(1, dt * 5)).normalize()
+        w.pitch += (-0.2 - w.pitch) * Math.min(1, dt * 4)
+        if (w.fwd.dot(toConsole) > 0.999 && Math.abs(w.pitch + 0.2) < 0.01) w.facePad = false
       }
 
       w.speed = move.length() / Math.max(dt, 1e-4)
       w.n.addScaledVector(move, 1 / R).normalize()
 
-      // keep out of the beacon pylons
+      // keep out of the beacon pylons and the launch console
       const minCos = Math.cos(PYLON_RADIUS / R)
-      for (const st of surf.stations) {
-        const d = w.n.dot(st.n)
+      for (const o of surf.obstacles) {
+        const d = w.n.dot(o)
         if (d > minCos) {
-          const away = w.n.clone().addScaledVector(st.n, -d)
+          const away = w.n.clone().addScaledVector(o, -d)
           if (away.lengthSq() < 1e-12) away.copy(w.fwd).negate()
           away.normalize()
-          w.n.copy(st.n).multiplyScalar(minCos).addScaledVector(away, Math.sin(PYLON_RADIUS / R)).normalize()
+          w.n.copy(o).multiplyScalar(minCos).addScaledVector(away, Math.sin(PYLON_RADIUS / R)).normalize()
         }
       }
 
@@ -340,7 +376,9 @@ export function useScene({ canvasRef, fadeRef, markersRef, flareRef, onArrive, o
       s.raycaster.far = 140
       const hit = s.raycaster.intersectObjects(surf.pickables)[0]
       s.raycaster.far = Infinity
-      setHovered(s, hit ? `station:${hit.object.userData.stationIndex}` : null)
+      if (!hit) setHovered(s, null)
+      else if (hit.object.userData.pad) setHovered(s, consoleDistance(s) <= CONSOLE_REACH ? 'pad:near' : 'pad:far')
+      else setHovered(s, `station:${hit.object.userData.stationIndex}`)
     } else {
       setHovered(s, null)
     }
@@ -370,6 +408,7 @@ export function useScene({ canvasRef, fadeRef, markersRef, flareRef, onArrive, o
     w.grounded = false
     w.ground = surf.groundAt(w.n)
     w.auto = null
+    w.facePad = false
     // on the ground only the sun, beacons and lava should glow, not the bright sky
     s.bloom.strength = 0.55
     s.bloom.threshold = 1.25
@@ -519,7 +558,7 @@ export function useScene({ canvasRef, fadeRef, markersRef, flareRef, onArrive, o
         s.system.update(t, dt, s.camera)
       } else if (s.surface) {
         updateWalker(s, dt)
-        s.surface.update(t, dt, s.camera, { activeIndex: s.active, hoverIndex: hoverStation(s) })
+        s.surface.update(t, dt, s.camera, { activeIndex: s.active, hoverIndex: hoverStation(s), padHover: hoverPad(s) })
       }
       // a phase change swaps the world; render it next frame, once it has been updated
       const before = s.trans?.space
@@ -623,7 +662,14 @@ export function useScene({ canvasRef, fadeRef, markersRef, flareRef, onArrive, o
     s.raycaster.setFromCamera({ x: ndcX, y: ndcY }, s.camera)
     if (s.mode === 'surface') {
       const hit = s.raycaster.intersectObjects(s.surface.pickables)[0]
-      if (hit) s.walk.auto = hit.object.userData.stationIndex
+      if (!hit) return
+      if (hit.object.userData.pad) {
+        // at the pad the console launches you; from further off, a click walks you back to it
+        if (consoleDistance(s) <= CONSOLE_REACH) startTakeoff(s)
+        else s.walk.auto = 'pad'
+        return
+      }
+      s.walk.auto = hit.object.userData.stationIndex
       return
     }
     if (s.mode !== 'space' || s.fly?.node) return
@@ -670,21 +716,16 @@ export function useScene({ canvasRef, fadeRef, markersRef, flareRef, onArrive, o
   }, [])
 
   // leave the surface; `then` is a section to fly on to once back in orbit
-  const takeoff = useCallback((then = null) => {
-    const s = stateRef.current
-    if (s.mode !== 'surface') return false
-    s.mode = 'ascent'
-    s.walk.auto = null
-    s.trans = { kind: 'ascent', space: false, t: 0, dur: 1.6, then, startAlt: s.walk.alt, startPitch: s.walk.pitch }
-    setActive(s, -1)
-    setHovered(s, null)
-    cbRef.current.onModeChange?.('ascent', s.planet)
-    return true
-  }, [])
+  const takeoff = useCallback((then = null) => startTakeoff(stateRef.current, then), [])
 
+  // walk to a beacon by index, or back to the landing pad with 'pad'
   const travelTo = useCallback((index) => {
     const s = stateRef.current
-    if (s.mode === 'surface' && s.surface?.stations[index]) s.walk.auto = index
+    if (s.mode !== 'surface' || !s.surface) return
+    if (index === 'pad' || s.surface.stations[index]) {
+      s.walk.auto = index
+      s.walk.facePad = false
+    }
   }, [])
 
   return { setLookEnabled, setIdle, setKey, setAxis, nudgeLook, setViewBias, getPosition, getTelemetry, flyToNode, pick, land, takeoff, travelTo }
@@ -795,9 +836,15 @@ function telemetry(s) {
     const dist = surf.R * Math.acos(clamp(w.n.dot(st.n), -1, 1))
     return { index: st.index, title: st.title, bearing, dist }
   })
+  const padT = surf.pad.n.clone().addScaledVector(w.n, -surf.pad.n.dot(w.n))
+  const pad = {
+    bearing: (Math.atan2(padT.dot(east), padT.dot(north)) * 180) / Math.PI,
+    dist: surf.R * Math.acos(clamp(w.n.dot(surf.pad.n), -1, 1)),
+  }
   return {
     mode: s.mode,
     planet: s.planet,
+    pad,
     heading: (heading + 360) % 360,
     lat: (Math.asin(clamp(w.n.y, -1, 1)) * 180) / Math.PI,
     lon: (Math.atan2(w.n.x, w.n.z) * 180) / Math.PI,

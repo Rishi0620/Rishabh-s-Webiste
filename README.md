@@ -123,12 +123,17 @@ Add a project to `PROJECTS` and it gets a card in the panel and its own beacon o
 | **Shift** / **Space** | Run / jump (gravity differs from world to world) |
 | **Mouse move** | Look around |
 | **Click a beacon** (or its row, or its compass marker) | Walk to it |
+| **Click the console on the landing pad** | Return to orbit (from afar, a click walks you back to the pad first) |
 | **Mouse wheel** | Scroll the beacon card you're reading |
 | **E** | Open the link at the beacon you're standing at |
-| **T** / **RETURN TO ORBIT** | Take off |
+| **T** / **RETURN TO ORBIT** button | Take off from anywhere |
 | **ESC** | Release the cursor (you stay on the ground) |
 
-Touch: drag to look, tap a world or a beacon to go there; on a world, the stick walks.
+Touch: drag to look, tap a world or a beacon to go there; on a world, the stick walks and tapping
+the pad console launches you.
+
+A pale column of light marks the landing pad on every world, and the compass and beacon list show
+the way back to it.
 The top nav works everywhere: from a world's surface it takes off and flies to the section.
 
 ## Console commands

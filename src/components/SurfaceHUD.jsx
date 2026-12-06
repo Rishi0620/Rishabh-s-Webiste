@@ -33,7 +33,8 @@ function Compass({ getTelemetry, accent, onTravel }) {
       headingRef.current.textContent = String(Math.round(tm.heading) % 360).padStart(3, '0')
       const half = width / 2 - 14
       const els = markersRef.current.children
-      tm.stations.forEach((st, i) => {
+      // beacons first, then the landing pad
+      ;[...tm.stations, tm.pad].forEach((st, i) => {
         const el = els[i]
         if (!el) return
         const rel = wrap180(st.bearing - tm.heading)
@@ -70,6 +71,9 @@ function Compass({ getTelemetry, accent, onTravel }) {
               {st.index + 1}
             </button>
           ))}
+          <button className={`${styles.marker} ${styles.padMarker}`} onClick={() => onTravel('pad')} title="Back to the landing pad">
+            ▲
+          </button>
         </div>
         <div className={styles.caret} />
       </div>
@@ -121,6 +125,14 @@ export function SurfaceHUD({ planetId, accent, getTelemetry, onTravel, onTakeoff
             </li>
           ))}
         </ol>
+        <button
+          className={`${styles.row} ${styles.padRow} ${tm.auto === 'pad' ? styles.rowAuto : ''}`}
+          onClick={() => onTravel('pad')}
+        >
+          <span className={styles.num}>▲</span>
+          <span className={styles.name}>Landing pad · orbit</span>
+          <span className={styles.dist}>{tm.pad.dist < 6.5 ? 'here' : metres(tm.pad.dist)}</span>
+        </button>
       </section>
 
       <button className={styles.takeoff} style={{ '--nc': accent }} onClick={onTakeoff}>
