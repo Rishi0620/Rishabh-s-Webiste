@@ -55,6 +55,91 @@ export function withSurfaceDetail(material, { bump = 0.35, freq = 1.2, colorVar 
   return material
 }
 
+// Photo-scanned ground for a world with assets (grass, sand, rock), projected from three sides in
+// world space because the terrain has no UVs. Which one shows follows the same rules as the
+// vertex colours in terrain.js: sand along the shore, rock on steep slopes and high up; the vertex
+// colours themselves stay for the seabed and the snow.
+const TRIPLANAR = /* glsl */ `
+vec3 triWeights(vec3 n) {
+  vec3 w = pow(abs(n), vec3(4.0));
+  return w / (w.x + w.y + w.z);
+}
+vec3 triColor(sampler2D t, vec3 p, vec3 w) {
+  return texture2D(t, p.zy).rgb * w.x + texture2D(t, p.xz).rgb * w.y + texture2D(t, p.xy).rgb * w.z;
+}
+// whiteout-blended normal maps (Ben Golus), returned in world space
+vec3 triNormal(sampler2D t, vec3 p, vec3 n, vec3 w) {
+  vec3 tx = texture2D(t, p.zy).xyz * 2.0 - 1.0;
+  vec3 ty = texture2D(t, p.xz).xyz * 2.0 - 1.0;
+  vec3 tz = texture2D(t, p.xy).xyz * 2.0 - 1.0;
+  vec3 s = sign(n);
+  tx.z *= s.x; ty.z *= s.y; tz.z *= s.z;
+  tx = vec3(tx.xy + n.zy, abs(tx.z) * n.x);
+  ty = vec3(ty.xy + n.xz, abs(ty.z) * n.y);
+  tz = vec3(tz.xy + n.xy, abs(tz.z) * n.z);
+  return normalize(tx.zyx * w.x + ty.xzy * w.y + tz.xyz * w.z);
+}
+`
+
+export function groundMaterial({ ground, R }) {
+  const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0 })
+  const sets = ['grass', 'sand', 'rock']
+  // metres of ground one copy of each texture covers
+  const tile = { grass: 7, sand: 6, rock: 9 }
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uRadius = { value: R }
+    for (const k of sets) {
+      shader.uniforms[`uCol_${k}`] = { value: ground[k].color }
+      shader.uniforms[`uNor_${k}`] = { value: ground[k].normal }
+    }
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vGroundPos;\nvarying vec3 vGroundNormal;')
+      .replace('#include <project_vertex>', `#include <project_vertex>
+        vGroundPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+        vGroundNormal = normalize(mat3(modelMatrix) * objectNormal);`)
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>
+        varying vec3 vGroundPos;
+        varying vec3 vGroundNormal;
+        uniform float uRadius;
+        ${sets.map(k => `uniform sampler2D uCol_${k};\nuniform sampler2D uNor_${k};`).join('\n')}
+        vec3 groundN;
+        ${GLSL_NOISE}
+        ${TRIPLANAR}`)
+      .replace('#include <color_fragment>', `
+        vec3 gn = normalize(vGroundNormal);
+        vec3 gUp = normalize(vGroundPos);
+        float gh = length(vGroundPos) - uRadius;
+        float gSlope = 1.0 - dot(gn, gUp);
+        float gWobble = fbm(vGroundPos * 0.12, 2);
+        float wSand = smoothstep(1.9, 0.9, gh + gWobble * 0.6);
+        float wRock = clamp(smoothstep(0.17, 0.36, gSlope + gWobble * 0.06) + smoothstep(9.0, 12.5, gh + gWobble * 2.0), 0.0, 1.0);
+        float wGrass = (1.0 - wSand) * (1.0 - wRock);
+        wSand *= 1.0 - wRock;
+        vec3 tw = triWeights(gn);
+        vec3 albedo = vec3(0.0);
+        groundN = vec3(0.0);
+        ${sets.map(k => `if (w${k[0].toUpperCase() + k.slice(1)} > 0.002) {
+          vec3 p = vGroundPos / ${tile[k].toFixed(1)};
+          albedo += triColor(uCol_${k}, p, tw) * w${k[0].toUpperCase() + k.slice(1)};
+          groundN += triNormal(uNor_${k}, p, gn, tw) * w${k[0].toUpperCase() + k.slice(1)};
+        }`).join('\n')}
+        groundN = normalize(groundN + gn * 1e-3);
+        // large, soft patches of lighter and darker ground, so the tiling doesn't show
+        albedo *= 0.82 + 0.36 * (fbm(vGroundPos * 0.035, 3) * 0.5 + 0.5);
+        // the seabed and the snow keep the world's own colours
+        float own = max(smoothstep(0.35, -1.2, gh), smoothstep(13.0, 15.0, gh + gWobble * 2.0));
+        diffuseColor.rgb *= mix(albedo, vColor, own);
+        groundN = normalize(mix(groundN, gn, own));`)
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+        roughnessFactor = mix(0.93, 0.82, wSand);`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+        normal = normalize((viewMatrix * vec4(groundN, 0.0)).xyz);`)
+  }
+  material.customProgramCacheKey = () => 'ground-photo'
+  return material
+}
+
 export function waterMaterial(color) {
   const material = new THREE.MeshStandardMaterial({
     color,

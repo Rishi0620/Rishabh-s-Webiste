@@ -1,0 +1,40 @@
+#!/bin/zsh
+# Downloads the Poly Haven (CC0) sources the Blender scripts start from into blender/cache/.
+set -euo pipefail
+cd "$(dirname "$0")"
+mkdir -p cache
+UA="halcyon-asset-build/1.0"
+
+# map <asset> <map...>: 1K JPGs of a texture's maps, saved as cache/<asset>_<map>.jpg
+map() {
+  local a=$1; shift
+  local json url
+  json=$(curl -sf -A "$UA" "https://api.polyhaven.com/files/$a")
+  for m in "$@"; do
+    url=$(print -r -- "$json" | python3 -c "import json,sys; d=json.load(sys.stdin); k=next(k for k in d if k.lower()=='${m:l}'); print(d[k]['1k']['jpg']['url'])")
+    curl -sf -A "$UA" "$url" -o "cache/${a}_${m:l}.jpg" && echo "  $a $m"
+  done
+}
+
+# model <asset>: the 1K glTF of a model with its textures, in cache/<asset>/
+model() {
+  local a=$1
+  mkdir -p "cache/$a"
+  curl -sf -A "$UA" "https://api.polyhaven.com/files/$a" | python3 -c "
+import json, sys
+g = json.load(sys.stdin)['gltf']['1k']['gltf']
+print('$a' + '_1k.gltf', g['url'])
+for path, f in g['include'].items():
+    print(path, f['url'])" | while read -r rel url; do
+    mkdir -p "cache/$a/$(dirname "$rel")"
+    curl -sf -A "$UA" "$url" -o "cache/$a/$rel"
+  done
+  echo "  $a (model)"
+}
+
+echo "Fetching from polyhaven.com:"
+map rocky_terrain_02 Diffuse nor_gl
+map aerial_beach_01 Diffuse nor_gl
+map aerial_rocks_02 Diffuse nor_gl
+map pine_sapling_small bark_diff
+model rock_moss_set_02

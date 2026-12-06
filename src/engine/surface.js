@@ -3,7 +3,8 @@ import { BODIES, TYPES, orbitPosition, surfaceRadius } from '../data/system'
 import { createHeightField, withPlazas, buildTerrain, slopeAt } from './terrain'
 import { createPlanet, createRing } from './bodies'
 import { createStars } from './sky'
-import { withSurfaceDetail, waterMaterial, lavaMaterial, beamMaterial, createWeather } from './materials'
+import { withSurfaceDetail, groundMaterial, waterMaterial, lavaMaterial, beamMaterial, createWeather } from './materials'
+import { loadWorldAssets } from './assets'
 import { createNoise3D, mulberry32 } from './noise'
 
 // ── A world's surface ─────────────────────────────────────────────────────────
@@ -417,6 +418,7 @@ export function buildSurface({ renderer, body, stations, accent, nebula, starGeo
   scene.add(rocks)
 
   // forests on the ocean world
+  let forest = null
   if (body.type === 'ocean') {
     const treeCount = low ? 260 : 700
     const canopyGeo = new THREE.ConeGeometry(1, 2.8, 7, 1).translate(0, 2.4, 0)
@@ -437,6 +439,7 @@ export function buildSurface({ renderer, body, stations, accent, nebula, starGeo
     })
     canopy.count = trunks.count = placed
     scene.add(canopy, trunks)
+    forest = { canopy, trunks }
   }
 
   // ice spires
@@ -599,7 +602,7 @@ export function buildSurface({ renderer, body, stations, accent, nebula, starGeo
     pickables.push(pylon, core, base)
     group.add(base, pylon, edges, core, ringA, ringB, beam, floorRing, label)
     scene.add(group)
-    return { group, core, ringA, ringB, beam, label, n, ground: g, phase: rand() * 6.28 }
+    return { group, base, pylon, edges, core, ringA, ringB, beam, label, n, ground: g, phase: rand() * 6.28 }
   })
 
   // three lights follow the nearest beacons, so every beacon can light its surroundings at night
@@ -711,16 +714,92 @@ export function buildSurface({ renderer, body, stations, accent, nebula, starGeo
   // sprites share one geometry inside three.js, and the star field's is shared with space
   scene.traverse(o => { if (o.geometry && !o.isSprite && o.geometry !== starGeometry) disposables.push(o.geometry) })
 
+  // ── photo-real assets, where this kind of world has them ─────────────────
+  // The surface above is complete on its own; when the assets arrive (usually during the descent)
+  // they take the place of the procedural ground, rocks, trees, console and beacons.
+  let disposed = false
+  const meshesOf = (root) => {
+    const out = []
+    root.traverse(o => { if (o.isMesh) out.push(o) })
+    return out
+  }
+  const swapPickables = (gone, added) => {
+    for (const o of gone) {
+      const k = pickables.indexOf(o)
+      if (k >= 0) pickables.splice(k, 1)
+    }
+    pickables.push(...added)
+  }
+  // a model placed in a group: the parts named 'accent' glow in this world's colour
+  const placeModel = (model, parent, userData) => {
+    const copy = model.clone()
+    const parts = meshesOf(copy)
+    for (const m of parts) {
+      if (m.material.name === 'accent') m.material = ringMat
+      m.castShadow = m.receiveShadow = true
+      Object.assign(m.userData, userData)
+    }
+    parent.add(copy)
+    return parts
+  }
+
+  function applyAssets({ models, ground }) {
+    const old = terrain.material
+    terrain.material = groundMaterial({ ground, R })
+    old.dispose()
+
+    const rock = meshesOf(models.rock)[0]
+    rocks.material.dispose()
+    rocks.geometry = rock.geometry
+    rocks.material = rock.material
+    rocks.boundingSphere = null
+
+    if (forest) {
+      const parts = meshesOf(models.tree)
+      const needles = parts.find(m => m.material.name === 'needles')
+      const bark = parts.find(m => m !== needles)
+      forest.canopy.material.dispose()
+      forest.trunks.material.dispose()
+      forest.canopy.geometry = needles.geometry
+      forest.canopy.material = needles.material
+      forest.trunks.geometry = bark.geometry
+      forest.trunks.material = bark.material
+      forest.canopy.boundingSphere = forest.trunks.boundingSphere = null
+      // the photo needles are already green: vary them only a little
+      for (let i = 0; i < forest.canopy.count; i++) {
+        forest.canopy.setColorAt(i, col.setRGB(0.82 + rand() * 0.22, 0.88 + rand() * 0.16, 0.8 + rand() * 0.2))
+      }
+      forest.canopy.instanceColor.needsUpdate = true
+    }
+
+    launch.remove(pedestal)
+    mount.remove(bezel)
+    swapPickables([pedestal, bezel], placeModel(models.console, launch, { pad: true }))
+
+    beacons.forEach((b, i) => {
+      b.group.remove(b.base, b.pylon, b.edges)
+      swapPickables([b.base, b.pylon], placeModel(models.beacon, b.group, { stationIndex: i }))
+    })
+    // the model's own light strips replace the pylon's glowing edges
+    edgeMat.dispose()
+  }
+
+  loadWorldAssets(body.type, quality, renderer).then(assets => {
+    if (assets && !disposed) applyAssets(assets)
+  })
+
   function dispose() {
     const mats = new Set()
     scene.traverse(o => {
       if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => mats.add(m))
     })
+    disposed = true
     mats.forEach(m => {
+      if (m.userData.keep) return
       if (m.map) m.map.dispose()
       m.dispose()
     })
-    new Set(disposables).forEach(g => g.dispose())
+    new Set(disposables).forEach(g => { if (!g.userData.keep) g.dispose() })
     pylonEdges.dispose()
     sunLight.dispose()
     envTarget.dispose()

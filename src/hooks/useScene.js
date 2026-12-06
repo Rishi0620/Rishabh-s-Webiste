@@ -10,6 +10,7 @@ import { NEON_COLORS } from '../data/graph'
 import { bakeNebula, createStarGeometry } from '../engine/sky'
 import { buildSystem } from '../engine/system'
 import { buildSurface, EYE_HEIGHT, tangentFrame } from '../engine/surface'
+import { loadWorldAssets } from '../engine/assets'
 
 // ── The engine ────────────────────────────────────────────────────────────────
 // Two worlds share one renderer: the star system, where you fly between bodies, and a planet's
@@ -700,6 +701,8 @@ export function useScene({ canvasRef, fadeRef, markersRef, flareRef, onArrive, o
     s.mode = 'descent'
     s.planet = id
     s.currentNode = id
+    // start fetching the world's assets now, so they are usually in by the time you touch down
+    loadWorldAssets(BODY_MAP[id].type, s.quality, s.renderer)
     const target = s.system.positionOf(id)
     const radius = s.system.radiusOf(id)
     // come in over the day side, from roughly where the camera already is

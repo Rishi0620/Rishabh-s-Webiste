@@ -16,7 +16,9 @@ land on it and walk among its beacons: each one holds part of the portfolio.
 | SELENE | Contact | airless moon: craters, a black sky by day |
 | KHEPRI | Archive | ringed dune world: mesas, rings across the sky |
 
-Nothing is loaded from image files: every planet, sky and patch of ground is generated from noise.
+Every planet, sky and patch of ground is generated from noise. HALCYON also has a photo-real
+ground level made in Blender (see [World assets](#world-assets)), loaded when you land on it from a
+desktop; everywhere else, and on phones, the procedural look is all there is.
 
 ---
 
@@ -35,7 +37,11 @@ npm run preview   # serve the production build
 
 ```
 index.html              Entry HTML (title, meta tags, no-JS fallback)
-public/favicon.svg
+public/
+├── favicon.svg
+├── worlds/halcyon/     HALCYON's models (.glb, Draco) and ground textures (.webp), built by blender/
+└── draco/              Draco decoder for the models, copied from three/examples/jsm/libs/draco/gltf
+blender/                Headless Blender scripts that build public/worlds/ (see World assets)
 src/
 ├── main.jsx            React root mount
 ├── App.jsx             Wires the engine, input and UI together; tracks space / surface mode
@@ -53,7 +59,8 @@ src/
 │   ├── bodies.js       Planet, cloud, atmosphere, ring and star shaders
 │   ├── system.js       The star system scene: star, worlds, moons, orbits, asteroid belt
 │   ├── terrain.js      Walkable ground for each kind of world, levelled plazas for beacons
-│   ├── materials.js    Ground detail, water, lava, beacon beams, weather particles
+│   ├── materials.js    Ground detail and photo ground, water, lava, beacon beams, weather particles
+│   ├── assets.js       Fetches a world's Blender models and textures, when it has them
 │   └── surface.js      A world's surface: sky, light, ground, scenery, landing pad, beacons
 │
 ├── hooks/
@@ -163,6 +170,31 @@ clear             clear the buffer
 - Phones and narrow screens get a lighter build: fewer stars and asteroids, coarser planets and
   terrain, smaller shadow maps and a lower pixel ratio.
 - Without WebGL the site falls back to the panels alone.
+- A world's assets (`engine/assets.js`) start downloading when you set off to land, and replace the
+  procedural ground, rocks, trees, console and beacons once they arrive, usually during the descent.
+  They are skipped on the lighter build and on 2G/3G or data-saver connections; if they fail to load,
+  the procedural world stays. HALCYON's are about 1 MB, plus 250 KB for the Draco decoder.
+
+## World assets
+
+HALCYON's ground level is built with Blender, driven headless from `blender/`:
+
+| Asset | Made from |
+|---|---|
+| `console.glb`, `beacon.glb` | Modelled in code (`hardsurface.py`): bevelled parts, baked ambient occlusion. Parts with the `accent` material glow in the world's colour. |
+| `fir.glb` | A fir branch modelled from needles and rendered to a card texture (`branch.py`), on a trunk with whorls of bent cards (`tree.py`) |
+| `rock.glb` | Poly Haven's *rock_moss_set_02* photoscan, decimated (`rock.py`) |
+| `ground-*.webp` | Poly Haven's *rocky_terrain_02*, *aerial_beach_01* and *aerial_rocks_02* (`textures.py`), projected from three sides in `materials.js` |
+
+All Poly Haven sources are CC0. To rebuild everything (downloads the sources into `blender/cache/`
+first, preview renders go to `blender/renders/`):
+
+```bash
+blender/build.sh                         # BLENDER=/path/to/blender to use another install
+```
+
+When three.js is upgraded, copy `draco_decoder.wasm` and `draco_wasm_wrapper.js` from
+`node_modules/three/examples/jsm/libs/draco/gltf/` into `public/draco/` again.
 
 ## Deployment
 
