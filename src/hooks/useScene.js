@@ -1,9 +1,6 @@
 import { useEffect, useRef, useCallback } from 'react'
 import * as THREE from 'three'
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js'
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js'
-import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js'
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
+import { createPost } from '../engine/post'
 import { STAR, BODY_MAP, TYPES } from '../data/system'
 import { STATIONS } from '../data/stations'
 import { NEON_COLORS } from '../data/graph'
@@ -104,8 +101,7 @@ function createState() {
   const start = lookAngles(START_POS, START_LOOK)
   return {
     renderer: null,
-    composer: null,
-    renderPass: null,
+    post: null,
     bloom: null,
     camera: null,
     clock: null,
@@ -417,6 +413,9 @@ export function useScene({ canvasRef, fadeRef, markersRef, flareRef, onArrive, o
             w.n.copy(c.n).multiplyScalar(c.cos).addScaledVector(away, c.sin).normalize()
           }
         }
+        // sliding round one must not lift you up a cliff either
+        const slid = R * Math.acos(clamp(w.n.dot(before), -1, 1))
+        if (w.auto === null && w.grounded && surf.heightAt(w.n) - surf.heightAt(before) > slid * MAX_CLIMB) w.n.copy(before)
       }
       const made = R * Math.acos(clamp(w.n.dot(before), -1, 1))
       w.speed = made / Math.max(dt, 1e-4)
@@ -503,7 +502,7 @@ export function useScene({ canvasRef, fadeRef, markersRef, flareRef, onArrive, o
       quality: s.quality,
     })
     const surf = s.surface
-    s.renderPass.scene = surf.scene
+    s.post.setScene(surf.scene, surf.atmosphere)
     const w = s.walk
     w.n.copy(surf.spawn)
     const toFirst = surf.firstBeacon.clone().addScaledVector(w.n, -surf.firstBeacon.dot(w.n))
@@ -524,7 +523,7 @@ export function useScene({ canvasRef, fadeRef, markersRef, flareRef, onArrive, o
   const leaveSurface = (s) => {
     s.surface?.dispose()
     s.surface = null
-    s.renderPass.scene = s.system.scene
+    s.post.setScene(s.system.scene)
     s.bloom.strength = 0.7
     s.bloom.threshold = 0.9
     const target = s.system.positionOf(s.planet)
@@ -634,12 +633,9 @@ export function useScene({ canvasRef, fadeRef, markersRef, flareRef, onArrive, o
     s.starGeometry = createStarGeometry(s.quality === 'low' ? 5000 : 9000)
     s.system = buildSystem({ nebula: s.nebula, starGeometry: s.starGeometry, pixelRatio: s.pixelRatio, quality: s.quality })
 
-    s.composer = new EffectComposer(r)
-    s.renderPass = new RenderPass(s.system.scene, s.camera)
-    s.bloom = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.7, 0.5, 0.9)
-    s.composer.addPass(s.renderPass)
-    s.composer.addPass(s.bloom)
-    s.composer.addPass(new OutputPass())
+    s.post = createPost(r, s.system.scene, s.camera, s.quality)
+    s.post.setSize(window.innerWidth, window.innerHeight)
+    s.bloom = s.post.bloom
 
     // the real sky and real maps, once the first frames are on screen (desktop only)
     const spaceTimer = wantsSpaceAssets(s.quality) && setTimeout(() => {
@@ -656,7 +652,7 @@ export function useScene({ canvasRef, fadeRef, markersRef, flareRef, onArrive, o
       s.camera.aspect = window.innerWidth / window.innerHeight
       s.camera.updateProjectionMatrix()
       r.setSize(window.innerWidth, window.innerHeight)
-      s.composer.setSize(window.innerWidth, window.innerHeight)
+      s.post.setSize(window.innerWidth, window.innerHeight)
     }
     window.addEventListener('resize', onResize)
 
@@ -687,7 +683,7 @@ export function useScene({ canvasRef, fadeRef, markersRef, flareRef, onArrive, o
       updateFlare(s, domRef.current.flareRef?.current, inSpace)
       applyFade(s, domRef.current.fadeRef?.current)
 
-      s.composer.render()
+      s.post.render(t)
     }
     animate()
 
@@ -703,7 +699,7 @@ export function useScene({ canvasRef, fadeRef, markersRef, flareRef, onArrive, o
       })
       s.starGeometry.dispose()
       s.nebula.dispose()
-      s.composer.dispose?.()
+      s.post.dispose()
       r.dispose()
       s.renderer = null
       s.camera = null

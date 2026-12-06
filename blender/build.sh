@@ -12,6 +12,9 @@ for w in $(python3 -c "import sys; sys.path.insert(0, '.'); from worlds import W
   WORLD=$w run rock.py
 done
 run ice.py
+for w in ares pyra selene khepri; do
+  WORLD=$w TRIS=90 TEX=128 OUT="$PWD/../public/worlds/$w/pebble.glb" run rock.py
+done
 WORLD=selene TRIS=300 TEX=256 OUT="$PWD/../public/space/asteroid.glb" run rock.py
 python3 -I space.py
 run branch.py
